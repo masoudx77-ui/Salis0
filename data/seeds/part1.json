@@ -1,0 +1,36 @@
+[
+  { "id": "p1-work-1", "topicId": "work_study", "topicEn": "Work & Study", "topicFa": "کار و تحصیل", "question": "Do you work or are you a student?" },
+  { "id": "p1-work-2", "topicId": "work_study", "topicEn": "Work & Study", "topicFa": "کار و تحصیل", "question": "Why did you choose your current job or field of study?" },
+  { "id": "p1-work-3", "topicId": "work_study", "topicEn": "Work & Study", "topicFa": "کار و تحصیل", "question": "What do you find most interesting about what you do every day?" },
+  { "id": "p1-work-4", "topicId": "work_study", "topicEn": "Work & Study", "topicFa": "کار و تحصیل", "question": "Do you prefer working alone or as part of a team?" },
+  { "id": "p1-work-5", "topicId": "work_study", "topicEn": "Work & Study", "topicFa": "کار و تحصیل", "question": "What is the most challenging part of your work or studies?" },
+  { "id": "p1-work-6", "topicId": "work_study", "topicEn": "Work & Study", "topicFa": "کار و تحصیل", "question": "Would you like to change your career or study something different in the future?" },
+
+  { "id": "p1-home-1", "topicId": "hometown", "topicEn": "Hometown & Living", "topicFa": "زادگاه و محل زندگی", "question": "Where is your hometown, and what is it known for?" },
+  { "id": "p1-home-2", "topicId": "hometown", "topicEn": "Hometown & Living", "topicFa": "زادگاه و محل زندگی", "question": "What do you like most about the city where you live now?" },
+  { "id": "p1-home-3", "topicId": "hometown", "topicEn": "Hometown & Living", "topicFa": "زادگاه و محل زندگی", "question": "Has your hometown changed much over the last ten years?" },
+  { "id": "p1-home-4", "topicId": "hometown", "topicEn": "Hometown & Living", "topicFa": "زادگاه و محل زندگی", "question": "Is your neighborhood a good place for young people to live?" },
+  { "id": "p1-home-5", "topicId": "hometown", "topicEn": "Hometown & Living", "topicFa": "زادگاه و محل زندگی", "question": "Do you live in a house or an apartment? Which room do you like best?" },
+  { "id": "p1-home-6", "topicId": "hometown", "topicEn": "Hometown & Living", "topicFa": "زادگاه و محل زندگی", "question": "Would you prefer to live in the same city in the future?" },
+
+  { "id": "p1-free-1", "topicId": "free_time", "topicEn": "Free Time & Hobbies", "topicFa": "اوقات فراغت و سرگرمی", "question": "Do you prefer spending your free time indoors or outdoors? Why?" },
+  { "id": "p1-free-2", "topicId": "free_time", "topicEn": "Free Time & Hobbies", "topicFa": "اوقات فراغت و سرگرمی", "question": "What do you usually do on weekends to relax?" },
+  { "id": "p1-free-3", "topicId": "free_time", "topicEn": "Free Time & Hobbies", "topicFa": "اوقات فراغت و سرگرمی", "question": "Did you have any hobbies as a child that you still enjoy today?" },
+  { "id": "p1-free-4", "topicId": "free_time", "topicEn": "Free Time & Hobbies", "topicFa": "اوقات فراغت و سرگرمی", "question": "Do you think people today have enough free time?" },
+  { "id": "p1-free-5", "topicId": "free_time", "topicEn": "Free Time & Hobbies", "topicFa": "اوقات فراغت و سرگرمی", "question": "Is there a new hobby you would like to take up soon?" },
+  { "id": "p1-free-6", "topicId": "free_time", "topicEn": "Free Time & Hobbies", "topicFa": "اوقات فراغت و سرگرمی", "question": "Do you enjoy listening to music while relaxing or studying?" },
+
+  { "id": "p1-tech-1", "topicId": "technology", "topicEn": "Technology & Daily Life", "topicFa": "فناوری و زندگی روزمره", "question": "What apps do you use most often on your smartphone?" },
+  { "id": "p1-tech-2", "topicId": "technology", "topicEn": "Technology & Daily Life", "topicFa": "فناوری و زندگی روزمره", "question": "Do you think you spend too much time looking at screens?" },
+  { "id": "p1-tech-3", "topicId": "technology", "topicEn": "Technology & Daily Life", "topicFa": "فناوری و زندگی روزمره", "question": "How has the internet helped you learn new skills?" },
+  { "id": "p1-tech-4", "topicId": "technology", "topicEn": "Technology & Daily Life", "topicFa": "فناوری و زندگی روزمره", "question": "Do you prefer reading e-books or printed paper books?" },
+  { "id": "p1-tech-5", "topicId": "technology", "topicEn": "Technology & Daily Life", "topicFa": "فناوری و زندگی روزمره", "question": "How do you usually stay in touch with friends who live far away?" },
+  { "id": "p1-tech-6", "topicId": "technology", "topicEn": "Technology & Daily Life", "topicFa": "فناوری و زندگی روزمره", "question": "Could you comfortably live without your phone for a whole week?" },
+
+  { "id": "p1-travel-1", "topicId": "travel_culture", "topicEn": "Travel & Culture", "topicFa": "سفر، غذا و فرهنگ", "question": "Do you enjoy traveling to new places? What kind of places do you like?" },
+  { "id": "p1-travel-2", "topicId": "travel_culture", "topicEn": "Travel & Culture", "topicFa": "سفر، غذا و فرهنگ", "question": "When you travel, do you prefer planning everything or being flexible?" },
+  { "id": "p1-travel-3", "topicId": "travel_culture", "topicEn": "Travel & Culture", "topicFa": "سفر، غذا و فرهنگ", "question": "What is a traditional food from your country that visitors should try?" },
+  { "id": "p1-travel-4", "topicId": "travel_culture", "topicEn": "Travel & Culture", "topicFa": "سفر، غذا و فرهنگ", "question": "Do you prefer traveling by train, plane, or car for long distances?" },
+  { "id": "p1-travel-5", "topicId": "travel_culture", "topicEn": "Travel & Culture", "topicFa": "سفر، غذا و فرهنگ", "question": "What is the most memorable trip you have taken in recent years?" },
+  { "id": "p1-travel-6", "topicId": "travel_culture", "topicEn": "Travel & Culture", "topicFa": "سفر، غذا و فرهنگ", "question": "Is there a country or city you have always dreamed of visiting?" }
+]

@@ -1,0 +1,82 @@
+[
+  {
+    "id": "p2-skill-1",
+    "topicEn": "A Useful Skill",
+    "topicFa": "یک مهارت کاربردی که یاد گرفتید",
+    "prompt": "Describe a useful skill you learned that has helped you in your daily life or work.",
+    "bulletPoints": ["What the skill is", "How and when you learned it", "Whether it was difficult to learn", "And explain why this skill is useful to you"],
+    "followUp": "Would you like to teach this skill to someone else in the future?"
+  },
+  {
+    "id": "p2-place-2",
+    "topicEn": "A Quiet Place",
+    "topicFa": "یک مکان آرام برای تمرکز یا استراحت",
+    "prompt": "Describe a quiet place you like to visit when you want to relax or focus.",
+    "bulletPoints": ["Where this place is", "How often you go there", "What you usually do there", "And explain why you find it peaceful"],
+    "followUp": "Do you think quiet places are becoming harder to find in big cities?"
+  },
+  {
+    "id": "p2-person-3",
+    "topicEn": "An Inspiring Person",
+    "topicFa": "فردی که روی تصمیم‌های شما اثر مثبت داشت",
+    "prompt": "Describe a person who inspired you to make an important positive change.",
+    "bulletPoints": ["Who this person is", "How you know them", "What advice or example they gave", "And explain how they influenced you"],
+    "followUp": "Do you still stay in contact with this person?"
+  },
+  {
+    "id": "p2-event-4",
+    "topicEn": "A Memorable Journey",
+    "topicFa": "یک سفر به‌یادماندنی",
+    "prompt": "Describe a memorable journey you took with family or friends.",
+    "bulletPoints": ["Where you went and when", "Who you traveled with", "What happened during the trip", "And explain why you still remember it clearly"],
+    "followUp": "Would you like to repeat that exact trip someday?"
+  },
+  {
+    "id": "p2-object-5",
+    "topicEn": "A Helpful Device",
+    "topicFa": "یک وسیله دیجیتال پرکاربرد",
+    "prompt": "Describe a piece of technology you find especially useful in your daily routine.",
+    "bulletPoints": ["What the device is", "When you started using it", "How it helps you save time or effort", "And explain how your life would differ without it"],
+    "followUp": "Do you plan to upgrade this device soon?"
+  },
+  {
+    "id": "p2-book-6",
+    "topicEn": "A Book or Podcast",
+    "topicFa": "یک کتاب یا پادکست تاثیرگذار",
+    "prompt": "Describe a book, article, or podcast that taught you something valuable.",
+    "bulletPoints": ["What it was about", "Where you discovered it", "What main lesson you learned", "And explain why you would recommend it to others"],
+    "followUp": "Do you prefer learning through reading or listening?"
+  },
+  {
+    "id": "p2-decision-7",
+    "topicEn": "A Good Decision",
+    "topicFa": "یک تصمیم مهم و درست",
+    "prompt": "Describe an important decision you made that turned out very well.",
+    "bulletPoints": ["What the decision was", "When you had to make it", "Who helped you think about it", "And explain why it was the right choice"],
+    "followUp": "Do you usually make decisions quickly or take your time?"
+  },
+  {
+    "id": "p2-goal-8",
+    "topicEn": "A Future Goal",
+    "topicFa": "یک هدف مهم برای دو سال آینده",
+    "prompt": "Describe a goal you hope to achieve within the next two years.",
+    "bulletPoints": ["What the goal is", "Why it matters to you", "What steps you are taking now", "And explain how achieving it will change your life"],
+    "followUp": "What is the biggest obstacle you might face along the way?"
+  },
+  {
+    "id": "p2-problem-9",
+    "topicEn": "Solving a Problem",
+    "topicFa": "حل یک چالش غیرمنتظره",
+    "prompt": "Describe a difficult problem you successfully solved using teamwork or creativity.",
+    "bulletPoints": ["What the problem was", "Who was involved", "How you approached the solution", "And explain what you learned from the experience"],
+    "followUp": "Do you enjoy solving unexpected problems?"
+  },
+  {
+    "id": "p2-tradition-10",
+    "topicEn": "A Cultural Celebration",
+    "topicFa": "یک جشن یا آیین فرهنگی مهم",
+    "prompt": "Describe an important celebration or tradition in your culture that you enjoy.",
+    "bulletPoints": ["When it takes place", "How people prepare for it", "What families typically do during it", "And explain why this tradition is meaningful to you"],
+    "followUp": "Has the way younger people celebrate this tradition changed?"
+  }
+]

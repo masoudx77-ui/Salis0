@@ -1,0 +1,6 @@
+{
+  "name": "Spexa",
+  "description": "مربی هوشمند اسپیکینگ آیلتس برای فارسی‌زبانان با ارزیابی تخمینی بر اساس چهار معیار رسمی، تمرین روزانه و بازخورد فارسی",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

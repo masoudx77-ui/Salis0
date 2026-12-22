@@ -1,0 +1,112 @@
+[
+  {
+    "id": "p3-tech-1",
+    "topicEn": "Technology & Communication",
+    "topicFa": "فناوری و ارتباطات اجتماعی",
+    "descriptionFa": "تحلیل تاثیر ابزارهای دیجیتال و هوش مصنوعی بر روابط انسانی و یادگیری.",
+    "questions": [
+      "How has digital technology changed the way families communicate with each other?",
+      "Do you think online interaction can ever fully replace face-to-face conversations?",
+      "What responsibilities should tech companies have regarding young users?"
+    ]
+  },
+  {
+    "id": "p3-edu-2",
+    "topicEn": "Education & Online Learning",
+    "topicFa": "آموزش مدرن و یادگیری آنلاین",
+    "descriptionFa": "مقایسه آموزش دانشگاهی سنتی با دوره‌های مجازی و یادگیری مادام‌العمر.",
+    "questions": [
+      "What are the main advantages and drawbacks of learning a language entirely online?",
+      "Should universities focus more on practical career skills or theoretical knowledge?",
+      "How might schools change over the next twenty years?"
+    ]
+  },
+  {
+    "id": "p3-work-3",
+    "topicEn": "Work-Life Balance",
+    "topicFa": "تعادل کار و زندگی شخصی",
+    "descriptionFa": "بررسی دورکاری، ساعت‌های کاری انعطاف‌پذیر و سلامت روان کارکنان.",
+    "questions": [
+      "Why do many professionals today struggle to maintain a healthy work-life balance?",
+      "Has remote work made employees happier and more productive overall?",
+      "What should employers do to prevent burnout in their teams?"
+    ]
+  },
+  {
+    "id": "p3-city-4",
+    "topicEn": "Urban Living & Housing",
+    "topicFa": "زندگی در کلان‌شهرها و مسکن",
+    "descriptionFa": "چالش‌های رشد شهری، ترافیک، آلودگی هوا و طراحی شهرهای زیست‌پذیر.",
+    "questions": [
+      "Why do so many young people still move to crowded capital cities despite high costs?",
+      "What is the most effective way for a city government to reduce traffic congestion?",
+      "Should historic neighborhoods be preserved even when housing demand rises?"
+    ]
+  },
+  {
+    "id": "p3-env-5",
+    "topicEn": "Environment & Habits",
+    "topicFa": "محیط زیست و رفتار مصرفی",
+    "descriptionFa": "سهم دولت‌ها در برابر مسئولیت فردی در کاهش آلودگی و مصرف انرژی.",
+    "questions": [
+      "Do individual lifestyle changes make a real difference to environmental problems?",
+      "Why do some people hesitate to adopt greener habits even when they know the facts?",
+      "Should governments use taxes or incentives to encourage clean energy?"
+    ]
+  },
+  {
+    "id": "p3-culture-6",
+    "topicEn": "Globalisation & Culture",
+    "topicFa": "جهانی‌شدن و هویت فرهنگی",
+    "descriptionFa": "بررسی تاثیر رسانه‌های جهانی بر زبان، آداب‌ورسوم و سنت‌های محلی.",
+    "questions": [
+      "Is globalisation threatening local traditions and languages?",
+      "Why is it valuable for young people to stay connected to their cultural heritage?",
+      "How does international travel reduce stereotypes between nations?"
+    ]
+  },
+  {
+    "id": "p3-media-7",
+    "topicEn": "News & Social Media",
+    "topicFa": "رسانه‌های اجتماعی و اعتماد به اخبار",
+    "descriptionFa": "چگونه کاربران باید در عصر اطلاعات سریع، اخبار درست را تشخیص دهند.",
+    "questions": [
+      "How has social media changed the way people consume news?",
+      "Why does misleading information often spread faster than verified facts?",
+      "Should media literacy be taught as a core subject in schools?"
+    ]
+  },
+  {
+    "id": "p3-health-8",
+    "topicEn": "Health & Modern Lifestyles",
+    "topicFa": "سلامت جسم و سبک زندگی مدرن",
+    "descriptionFa": "نقش تغذیه، ورزش و طراحی محیط در سلامت عمومی جامعه.",
+    "questions": [
+      "Why are sedentary lifestyles becoming more common across all age groups?",
+      "Is staying healthy mainly a personal responsibility or a public policy issue?",
+      "How does stress affect decision-making and daily productivity?"
+    ]
+  },
+  {
+    "id": "p3-decision-9",
+    "topicEn": "Consumer Choices",
+    "topicFa": "الگوهای خرید و تبلیغات",
+    "descriptionFa": "بررسی روان‌شناسی تبلیغات و تفاوت نیاز واقعی با خرید احساسی.",
+    "questions": [
+      "What factors influence consumers most when buying expensive products?",
+      "Do advertisements mostly inform people or persuade them to overspend?",
+      "How has online shopping changed local small businesses?"
+    ]
+  },
+  {
+    "id": "p3-skills-10",
+    "topicEn": "Future Skills & Careers",
+    "topicFa": "مهارت‌های آینده و بازار کار",
+    "descriptionFa": "چه مهارت‌های انسانی در عصر اتوماسیون همچنان ارزشمند می‌مانند.",
+    "questions": [
+      "Which human skills will remain irreplaceable despite advances in automation?",
+      "Is having one lifelong career still realistic for younger generations?",
+      "How can countries better prepare students for rapidly changing job markets?"
+    ]
+  }
+]
