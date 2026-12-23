@@ -1,16 +1,53 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { describe, it } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
 import {
+  EXAM_SPRINT_SESSION_LIMIT,
   FREE_WEEKLY_SESSION_LIMIT,
   PRO_MONTHLY_FAIR_USE_LIMIT,
 } from '../shared/constants.ts';
 import { evaluationSchema } from '../shared/schemas.ts';
 import type { EvaluationResult } from '../shared/types.ts';
-import { db, getActiveSubscription } from '../server/db.ts';
 import { normalizeAudioBuffer } from '../server/lib/audio/normalize.ts';
 import { maskSessionForViewer } from '../server/lib/reportMasking.ts';
+
+// Isolate tests inside a temporary directory so real data/spexa-store.json is never mutated
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spexa-test-'));
+process.env.DATA_DIR = tempDataDir;
+
+const { db, getActiveSubscription, getSessionLimitForUser } = await import('../server/db.ts');
+db.resetCacheForTests();
+
+after(() => {
+  fs.rmSync(tempDataDir, { recursive: true, force: true });
+});
+
+function createMinimalWavBuffer(durationSeconds = 1, sampleRate = 16000): Buffer {
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const numSamples = Math.floor(sampleRate * durationSeconds);
+  const dataSize = numSamples * numChannels * (bitsPerSample / 8);
+  const buffer = Buffer.alloc(44 + dataSize);
+
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16); // PCM chunk size
+  buffer.writeUInt16LE(1, 20); // AudioFormat = PCM
+  buffer.writeUInt16LE(numChannels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28); // ByteRate
+  buffer.writeUInt16LE(numChannels * (bitsPerSample / 8), 32); // BlockAlign
+  buffer.writeUInt16LE(bitsPerSample, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataSize, 40);
+
+  return buffer;
+}
 
 function makeSampleEvaluation(overrides: Partial<EvaluationResult> = {}): EvaluationResult {
   return {
@@ -148,12 +185,13 @@ describe('Spexa v2 acceptance tests', () => {
     assert.equal(viewed2AsPro.evaluation?.top_errors.length, 3);
   });
 
-  it('3. verifies free weekly limit (3) and Pro monthly fair-use cap (80) constants', () => {
+  it('3. verifies free weekly (3), exam sprint (40), and Pro monthly (80) caps', () => {
     assert.equal(FREE_WEEKLY_SESSION_LIMIT, 3);
+    assert.equal(EXAM_SPRINT_SESSION_LIMIT, 40);
     assert.equal(PRO_MONTHLY_FAIR_USE_LIMIT, 80);
   });
 
-  it('4. enforces idempotent payment fulfillment and refund cancellation', () => {
+  it('4. enforces idempotent payment fulfillment, sprint cap, and refund cancellation', () => {
     const email = `pay-${crypto.randomUUID().slice(0, 8)}@example.test`;
     const user = db.createUser({ name: 'کاربر پرداخت', email, passwordHash: 'hashed' });
     const token = `ZP-TEST-${crypto.randomUUID().slice(0, 10).toUpperCase()}`;
@@ -174,6 +212,7 @@ describe('Spexa v2 acceptance tests', () => {
     assert.ok(first);
     assert.equal(first.alreadyFulfilled, false);
     const firstExpiry = first.purchase.expiresAt;
+    assert.equal(getSessionLimitForUser(user.id).monthlyLimit, EXAM_SPRINT_SESSION_LIMIT);
 
     // Duplicate callback with same token must NOT extend expiration again
     const second = db.fulfillPurchaseIdempotent({
@@ -192,17 +231,44 @@ describe('Spexa v2 acceptance tests', () => {
     assert.equal(getActiveSubscription(user.id), null);
   });
 
-  it('5. normalizes uploaded audio to 16 kHz mono WAV via ffmpeg and rejects empty buffers', async () => {
-    const sampleWav = execFileSync(
-      '/usr/bin/ffmpeg',
-      ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-f', 'wav', 'pipe:1'],
-      { stdio: ['ignore', 'pipe', 'ignore'] }
-    );
+  it('5. validates audio in pure TS (no ffmpeg): accepts valid WAV, rejects empty, spoofed, and oversized buffers', async () => {
+    const sampleWav = createMinimalWavBuffer(1, 16000);
     const normalized = await normalizeAudioBuffer(sampleWav, 'audio/wav');
     assert.equal(normalized.mimeType, 'audio/wav');
-    assert.ok(normalized.buffer.length > 1000);
-    assert.ok(normalized.durationSec >= 0.8 && normalized.durationSec <= 1.2);
+    assert.equal(normalized.buffer.length, sampleWav.length);
+    assert.ok(normalized.durationSec >= 0.9 && normalized.durationSec <= 1.1);
 
     await assert.rejects(() => normalizeAudioBuffer(Buffer.alloc(0), 'audio/wav'));
+    await assert.rejects(() =>
+      normalizeAudioBuffer(Buffer.from('not-real-audio-bytes-1234567890'), 'audio/wav')
+    );
+    await assert.rejects(() =>
+      normalizeAudioBuffer(Buffer.alloc(10 * 1024 * 1024 + 16), 'audio/wav')
+    );
+  });
+
+  it('6. supports single-use password reset tokens and full self-service account deletion', () => {
+    const email = `sec-${crypto.randomUUID().slice(0, 8)}@example.test`;
+    const user = db.createUser({ name: 'امنیت', email, passwordHash: 'old-hash' });
+
+    const token = db.createPasswordResetToken(user.id);
+    const consumedUser = db.consumePasswordResetToken(token);
+    assert.equal(consumedUser?.id, user.id);
+    // Token cannot be reused
+    assert.equal(db.consumePasswordResetToken(token), null);
+
+    db.updateUserPassword(user.id, 'new-hash');
+    assert.equal(db.findUserById(user.id)?.passwordHash, 'new-hash');
+
+    db.createSession({
+      userId: user.id,
+      part: 1,
+      scenarioId: 'p1-1',
+      topicLabelFa: 'تست حذف',
+      firstQuestion: 'Hello?',
+    });
+    assert.equal(db.deleteUserAndData(user.id), true);
+    assert.equal(db.findUserById(user.id), null);
+    assert.equal(db.listUserSessions(user.id).length, 0);
   });
 });

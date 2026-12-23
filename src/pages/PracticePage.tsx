@@ -7,6 +7,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react';
 import { IELTS_PART_META, MAX_AUDIO_DURATION_SECONDS } from '../../shared/constants';
 import type {
@@ -19,6 +20,7 @@ import type {
 import { Part2Timers } from '../components/Part2Timers';
 import { PrivacyConsentModal } from '../components/PrivacyConsentModal';
 import { useAuth } from '../hooks/useAuth';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useToast } from '../hooks/useToast';
 import { ApiError, apiRequest } from '../lib/api';
 import { formatTimerSeconds, toPersianDigits } from '../lib/persian';
@@ -39,6 +41,7 @@ interface SeedsPayload {
 export function PracticePage({ onNavigate }: PracticePageProps) {
   const { user, refreshUser, updateSettings } = useAuth();
   const { showToast } = useToast();
+  const isOnline = useOnlineStatus();
 
   const [seeds, setSeeds] = useState<SeedsPayload | null>(null);
   const [seedsLoading, setSeedsLoading] = useState(true);
@@ -53,6 +56,9 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
 
   // Recording state
   const recorderRef = useRef<AudioRecorder | null>(null);
+  const pointerHandledRef = useRef(false);
+  const stopRecordingRef = useRef<() => Promise<void>>(async () => {});
+  const resumedSessionIdRef = useRef<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [micHelp, setMicHelp] = useState<string | null>(null);
@@ -88,6 +94,29 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
     };
   }, [showToast]);
 
+  // Resume unfinished session from ?session=<id> query param
+  useEffect(() => {
+    if (!user || session) return;
+    const params = new URLSearchParams(window.location.search);
+    const resumeId = params.get('session')?.trim();
+    if (!resumeId || resumedSessionIdRef.current === resumeId) return;
+    resumedSessionIdRef.current = resumeId;
+
+    apiRequest<{ session: SessionRecord }>(`/api/sessions/${encodeURIComponent(resumeId)}`)
+      .then((res) => {
+        if (res.session.status === 'completed') {
+          onNavigate(`/report/${res.session.id}`);
+          return;
+        }
+        setSession(res.session);
+        setActiveCueCard(res.session.cueCard || null);
+      })
+      .catch(() => {
+        window.history.replaceState({}, '', '/practice');
+        showToast('جلسه مورد نظر یافت نشد یا منقضی شده است.', 'info');
+      });
+  }, [user, session, onNavigate, showToast]);
+
   useEffect(() => {
     if (!isRecording) {
       setRecordSeconds(0);
@@ -102,9 +131,9 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
   useEffect(() => {
     if (isRecording && recordSeconds >= MAX_AUDIO_DURATION_SECONDS) {
       showToast('حداکثر زمان مجاز هر پاسخ (۲ دقیقه و ۳۰ ثانیه) به پایان رسید و صدا ارسال شد.', 'info');
-      void handleStopRecording();
+      void stopRecordingRef.current();
     }
-  }, [isRecording, recordSeconds]);
+  }, [isRecording, recordSeconds, showToast]);
 
   const speakQuestion = async (text: string) => {
     if (!text) return;
@@ -154,6 +183,10 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
     firstQuestion: string;
     cueCard?: Part2Seed;
   }) => {
+    if (!isOnline) {
+      showToast('اتصال اینترنت برقرار نیست. لطفاً پس از وصل شدن دوباره تلاش کنید.', 'error');
+      return;
+    }
     setStarting(true);
     setMicHelp(null);
     setReadyToEvaluate(false);
@@ -165,10 +198,12 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
           scenarioId: params.scenarioId,
           topicLabelFa: params.topicLabelFa,
           firstQuestion: params.firstQuestion,
+          cueCard: params.cueCard || null,
         }),
       });
       setSession(res.session);
-      setActiveCueCard(params.cueCard || null);
+      setActiveCueCard(params.cueCard || res.session.cueCard || null);
+      window.history.replaceState({}, '', `/practice?session=${encodeURIComponent(res.session.id)}`);
       void refreshUser();
       if (autoSpeak) {
         void speakQuestion(params.firstQuestion);
@@ -260,6 +295,10 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
   };
 
   const handleStartRecording = async () => {
+    if (!isOnline) {
+      showToast('برای ارسال و ارزیابی صدا باید به اینترنت متصل باشید.', 'error');
+      return;
+    }
     if (processingLabel || evaluating || isRecording) return;
     if (!user.privacyNoticeAccepted) {
       setPrivacyModalOpen(true);
@@ -297,6 +336,7 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
       showToast(message, 'error');
     }
   };
+  stopRecordingRef.current = handleStopRecording;
 
   const handleDemoSpeechToggle = () => {
     if (demoListening) {
@@ -364,10 +404,19 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
   if (session) {
     const currentTurn = session.turns[session.turns.length - 1];
     const answeredTurns = session.turns.filter((t) => t.userTranscript.trim().length > 0);
-    const busy = Boolean(processingLabel) || evaluating;
+    const busy = Boolean(processingLabel) || evaluating || !isOnline;
 
     return (
       <div className="mx-auto max-w-3xl px-5 py-6 sm:px-8 sm:py-10">
+        {!isOnline && (
+          <div
+            role="alert"
+            className="mb-4 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900"
+          >
+            <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>اتصال اینترنت قطع است. ضبط صدا و دریافت گزارش پس از اتصال مجدد فعال می‌شوند.</span>
+          </div>
+        )}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -376,6 +425,8 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
               recorderRef.current?.cancel();
               setSession(null);
               setActiveCueCard(null);
+              resumedSessionIdRef.current = null;
+              window.history.replaceState({}, '', '/practice');
             }}
             className="inline-flex min-h-[40px] items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
           >
@@ -490,16 +541,28 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
                     onPointerDown={(e) => {
                       if (e.pointerType === 'touch') {
                         e.preventDefault();
+                        pointerHandledRef.current = true;
                         void handleStartRecording();
                       }
                     }}
                     onPointerUp={(e) => {
-                      if (e.pointerType === 'touch' && isRecording) {
+                      if (e.pointerType === 'touch') {
                         e.preventDefault();
-                        void handleStopRecording();
+                        pointerHandledRef.current = true;
+                        if (isRecording) {
+                          void handleStopRecording();
+                        }
                       }
                     }}
+                    onPointerCancel={() => {
+                      pointerHandledRef.current = false;
+                    }}
                     onClick={() => {
+                      // Suppress trailing synthetic click triggered after touch pointer events
+                      if (pointerHandledRef.current) {
+                        pointerHandledRef.current = false;
+                        return;
+                      }
                       if (isRecording) {
                         void handleStopRecording();
                       } else {
@@ -507,7 +570,7 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
                       }
                     }}
                     disabled={busy}
-                    className={`flex h-24 w-24 select-none items-center justify-center rounded-full transition-all active:scale-95 ${
+                    className={`flex h-24 w-24 select-none touch-none items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-60 ${
                       isRecording
                         ? 'bg-rose-600 text-white shadow-lg ring-8 ring-rose-100'
                         : 'bg-teal-700 text-white shadow-md hover:bg-teal-800'
@@ -634,12 +697,33 @@ export function PracticePage({ onNavigate }: PracticePageProps) {
   // Scenario picker view
   return (
     <div className="mx-auto max-w-5xl px-5 py-8 sm:px-8 sm:py-12">
+      {!isOnline && (
+        <div
+          role="alert"
+          className="mb-5 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900"
+        >
+          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>اتصال اینترنت قطع است. برای شروع جلسه جدید لطفاً اتصال خود را بررسی کنید.</span>
+        </div>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 sm:text-3xl">انتخاب سناریوی تمرین</h1>
           <p className="mt-2 text-sm text-slate-600">
-            سهمیه هفتگی رایگان: {toPersianDigits(user.weeklySessionsUsed)} از{' '}
-            {user.weeklySessionLimit === null ? 'نامحدود' : toPersianDigits(user.weeklySessionLimit)} جلسه
+            {user.activePlan === 'free' ? (
+              <>
+                سهمیه هفتگی رایگان: {toPersianDigits(user.weeklySessionsUsed)} از{' '}
+                {user.weeklySessionLimit === null ? 'نامحدود' : toPersianDigits(user.weeklySessionLimit)} جلسه
+              </>
+            ) : (
+              <>
+                {user.activePlan === 'exam_sprint'
+                  ? 'مصرف پاس ۱۴ روزه:'
+                  : 'سقف مصرف منصفانه ماهانه:'}{' '}
+                {toPersianDigits(user.monthlySessionsUsed)} از{' '}
+                {user.monthlySessionLimit === null ? 'نامحدود' : toPersianDigits(user.monthlySessionLimit)} جلسه
+              </>
+            )}
           </p>
         </div>
 

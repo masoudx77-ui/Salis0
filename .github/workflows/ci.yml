@@ -34,11 +34,6 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install ffmpeg for audio normalization tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then

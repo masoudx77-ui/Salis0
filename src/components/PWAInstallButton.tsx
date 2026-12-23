@@ -6,7 +6,7 @@ export function PWAInstallButton() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) return null;
+  if (import.meta.env.VITE_CHANNEL === 'bazaar' || isInstalled) return null;
 
   if (isInstallable) {
     return (

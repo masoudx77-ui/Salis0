@@ -46,6 +46,8 @@ model Session {
   confidence     String?   // "low" | "medium" | "high"
   reportTier     String    @default("basic") // "full" | "basic"
   criteriaJson   String?   // JSON matching v2 EvaluationSchema
+  cueCardJson    String?   // JSON Part2Seed for resuming Part 2 sessions
+  quotaCharged   Boolean   @default(false) // true once first answered turn is recorded
   status         String    @default("active") // "active" | "completed"
 
   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -92,7 +94,7 @@ model ErrorLog {
 model PracticePlan {
   id         String   @id @default(cuid())
   userId     String
-  date       String   // YYYY-MM-DD
+  date       String   // YYYY-MM-DD (Asia/Tehran)
   focusFa    String
   drillsJson String   // JSON string[] (exactly 3 drills)
   completed  Boolean  @default(false)
@@ -137,14 +139,27 @@ model Purchase {
 model UsageCounter {
   id                String @id @default(cuid())
   userId            String
-  weekStart         String // YYYY-MM-DD (Saturday start)
-  monthStart        String // YYYY-MM-01
+  weekStart         String // YYYY-MM-DD (Saturday start, Asia/Tehran)
+  monthStart        String // YYYY-MM-01 (Asia/Tehran)
   sessionsUsed      Int    @default(0) // Weekly count (free tier cap)
-  sessionsMonthUsed Int    @default(0) // Monthly count (pro fair-use cap: 80)
+  sessionsMonthUsed Int    @default(0) // Monthly count (pro/sprint fair-use cap)
   dailyCalls        Int    @default(0)
   dailyDate         String @default("")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, weekStart])
+}
+
+model PasswordReset {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique // SHA-256 hex digest of single-use token
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

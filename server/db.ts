@@ -3,12 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import type { PaidPlanId, PlanId } from '../shared/constants.ts';
 import {
+  EXAM_SPRINT_SESSION_LIMIT,
   FREE_WEEKLY_SESSION_LIMIT,
   PRO_MONTHLY_FAIR_USE_LIMIT,
 } from '../shared/constants.ts';
 import type {
   ErrorType,
   EvaluationResult,
+  Part2Seed,
   PaymentProviderId,
   PracticePlanRecord,
   PublicUser,
@@ -20,6 +22,7 @@ import type {
   TurnRecord,
   UserRole,
 } from '../shared/types.ts';
+import { config } from './config.ts';
 
 export interface StoredUser {
   id: string;
@@ -67,6 +70,14 @@ export interface StoredUsageCounter {
   dailyCalls: number;
 }
 
+export interface StoredPasswordReset {
+  tokenHash: string;
+  userId: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
 interface DatabaseShape {
   users: StoredUser[];
   sessions: SessionRecord[];
@@ -75,10 +86,13 @@ interface DatabaseShape {
   subscriptions: StoredSubscription[];
   purchases: PurchaseRecord[];
   usageCounters: StoredUsageCounter[];
+  passwordResets: StoredPasswordReset[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'spexa-store.json');
+function getPaths(): { dataDir: string; dbFile: string } {
+  const dataDir = path.resolve(process.env.DATA_DIR?.trim() || config.dataDir || path.join(process.cwd(), 'data'));
+  return { dataDir, dbFile: path.join(dataDir, 'spexa-store.json') };
+}
 
 function emptyDb(): DatabaseShape {
   return {
@@ -89,14 +103,16 @@ function emptyDb(): DatabaseShape {
     subscriptions: [],
     purchases: [],
     usageCounters: [],
+    passwordResets: [],
   };
 }
 
 let cache: DatabaseShape | null = null;
+let loadedDbFile = '';
 
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function ensureDir(dir: string) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
@@ -115,15 +131,18 @@ function normalizeLegacyPlan(plan: string): PlanId {
 }
 
 function loadDb(): DatabaseShape {
-  if (cache) return cache;
-  ensureDir();
-  if (!fs.existsSync(DB_FILE)) {
+  const { dataDir, dbFile } = getPaths();
+  if (cache && loadedDbFile === dbFile) return cache;
+  ensureDir(dataDir);
+  loadedDbFile = dbFile;
+
+  if (!fs.existsSync(dbFile)) {
     cache = emptyDb();
     saveDb();
     return cache;
   }
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const raw = fs.readFileSync(dbFile, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<DatabaseShape>;
     const users = (Array.isArray(parsed.users) ? parsed.users : []).map((u) => ({
       ...u,
@@ -139,6 +158,11 @@ function loadDb(): DatabaseShape {
     );
     const sessions = (Array.isArray(parsed.sessions) ? parsed.sessions : []).map((s) => ({
       ...s,
+      cueCard: s.cueCard ?? null,
+      quotaCharged:
+        typeof s.quotaCharged === 'boolean'
+          ? s.quotaCharged
+          : s.status === 'completed' || s.turns?.some((t) => Boolean(t.userTranscript)),
       audioAvailable: Boolean(s.audioAvailable),
       provisional: Boolean(s.provisional),
       confidence: s.confidence ?? null,
@@ -155,9 +179,11 @@ function loadDb(): DatabaseShape {
         (c) => ({
           ...c,
           monthStart: c.monthStart || c.weekStart?.slice(0, 7) + '-01',
-          sessionsMonthUsed: typeof c.sessionsMonthUsed === 'number' ? c.sessionsMonthUsed : c.sessionsUsed || 0,
+          sessionsMonthUsed:
+            typeof c.sessionsMonthUsed === 'number' ? c.sessionsMonthUsed : c.sessionsUsed || 0,
         })
       ),
+      passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
     };
   } catch {
     cache = emptyDb();
@@ -167,26 +193,47 @@ function loadDb(): DatabaseShape {
 
 function saveDb() {
   if (!cache) return;
-  ensureDir();
-  const tmpFile = `${DB_FILE}.tmp`;
+  const { dataDir, dbFile } = getPaths();
+  ensureDir(dataDir);
+  // Unique temp filename prevents concurrent writes from clobbering the same .tmp file
+  const tmpFile = `${dbFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(cache, null, 2), 'utf-8');
-  fs.renameSync(tmpFile, DB_FILE);
+  fs.renameSync(tmpFile, dbFile);
+}
+
+/**
+ * Format a Date into YYYY-MM-DD in Asia/Tehran timezone so Iranian users'
+ * daily limits, weekly quotas, and practice streaks reset at Tehran midnight.
+ */
+export function getTehranDateKey(date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    // Fallback UTC+03:30 offset if Intl timezone data is unavailable
+    return new Date(date.getTime() + 3.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  }
 }
 
 export function getIsoWeekStart(date = new Date()): string {
-  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const key = getTehranDateKey(date);
+  const d = new Date(`${key}T00:00:00Z`);
   const day = d.getUTCDay(); // 0 = Sun, 6 = Sat
-  const diff = (day + 1) % 7;
+  const diff = (day + 1) % 7; // Iranian week starts Saturday
   d.setUTCDate(d.getUTCDate() - diff);
   return d.toISOString().slice(0, 10);
 }
 
 export function getMonthStart(date = new Date()): string {
-  return `${date.toISOString().slice(0, 7)}-01`;
+  return `${getTehranDateKey(date).slice(0, 7)}-01`;
 }
 
 export function getTodayKey(date = new Date()): string {
-  return date.toISOString().slice(0, 10);
+  return getTehranDateKey(date);
 }
 
 export function getActiveSubscription(userId: string): StoredSubscription | null {
@@ -213,6 +260,21 @@ export function isUserPro(userId: string): boolean {
   return Boolean(sub && sub.plan !== 'free');
 }
 
+export function getSessionLimitForUser(userId: string): {
+  weeklyLimit: number | null;
+  monthlyLimit: number | null;
+  plan: PlanId;
+} {
+  const sub = getActiveSubscription(userId);
+  if (!sub || sub.plan === 'free') {
+    return { weeklyLimit: FREE_WEEKLY_SESSION_LIMIT, monthlyLimit: null, plan: 'free' };
+  }
+  if (sub.plan === 'exam_sprint') {
+    return { weeklyLimit: null, monthlyLimit: EXAM_SPRINT_SESSION_LIMIT, plan: sub.plan };
+  }
+  return { weeklyLimit: null, monthlyLimit: PRO_MONTHLY_FAIR_USE_LIMIT, plan: sub.plan };
+}
+
 export function getUsageCounter(userId: string): StoredUsageCounter {
   const store = loadDb();
   const weekStart = getIsoWeekStart();
@@ -221,7 +283,6 @@ export function getUsageCounter(userId: string): StoredUsageCounter {
 
   let counter = store.usageCounters.find((c) => c.userId === userId && c.weekStart === weekStart);
   if (!counter) {
-    // Carry monthly count from current month's most recent record
     const sameMonth = store.usageCounters
       .filter((c) => c.userId === userId && c.monthStart === monthStart)
       .sort((a, b) => (a.weekStart > b.weekStart ? -1 : 1))[0];
@@ -265,8 +326,7 @@ export function getMonthlySessionsUsed(userId: string): number {
 export function toPublicUser(user: StoredUser): PublicUser {
   const activeSub = getActiveSubscription(user.id);
   const usage = getUsageCounter(user.id);
-  const activePlan: PlanId = activeSub ? activeSub.plan : 'free';
-  const pro = activePlan !== 'free';
+  const limits = getSessionLimitForUser(user.id);
 
   return {
     id: user.id,
@@ -278,19 +338,29 @@ export function toPublicUser(user: StoredUser): PublicUser {
     selfLevel: user.selfLevel,
     onboardedAt: user.onboardedAt,
     createdAt: user.createdAt,
-    keepAudioHistory: Boolean(user.keepAudioHistory),
+    keepAudioHistory: false, // Permanent audio storage disabled until Object Storage (R2/S3) is attached
     privacyNoticeAccepted: Boolean(user.privacyNoticeAccepted),
     firstCompletedSessionId: user.firstCompletedSessionId,
-    activePlan,
+    activePlan: limits.plan,
     subscriptionExpiresAt: activeSub?.expiresAt ?? null,
     weeklySessionsUsed: usage.sessionsUsed,
-    weeklySessionLimit: pro ? null : FREE_WEEKLY_SESSION_LIMIT,
+    weeklySessionLimit: limits.weeklyLimit,
     monthlySessionsUsed: getMonthlySessionsUsed(user.id),
-    monthlySessionLimit: pro ? PRO_MONTHLY_FAIR_USE_LIMIT : null,
+    monthlySessionLimit: limits.monthlyLimit,
   };
 }
 
+function hashResetToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
 export const db = {
+  /** Reset in-memory cache (used by tests switching DATA_DIR). */
+  resetCacheForTests(): void {
+    cache = null;
+    loadedDbFile = '';
+  },
+
   findUserByEmail(email: string): StoredUser | null {
     const normalized = email.trim().toLowerCase();
     return loadDb().users.find((u) => u.email === normalized) ?? null;
@@ -322,6 +392,64 @@ export const db = {
     return user;
   },
 
+  updateUserPassword(userId: string, passwordHash: string): StoredUser | null {
+    const store = loadDb();
+    const user = store.users.find((u) => u.id === userId);
+    if (!user) return null;
+    user.passwordHash = passwordHash;
+    saveDb();
+    return user;
+  },
+
+  deleteUserAndData(userId: string): boolean {
+    const store = loadDb();
+    const before = store.users.length;
+    store.users = store.users.filter((u) => u.id !== userId);
+    if (store.users.length === before) return false;
+    store.sessions = store.sessions.filter((s) => s.userId !== userId);
+    store.errorLogs = store.errorLogs.filter((e) => e.userId !== userId);
+    store.practicePlans = store.practicePlans.filter((p) => p.userId !== userId);
+    store.subscriptions = store.subscriptions.filter((s) => s.userId !== userId);
+    store.purchases = store.purchases.filter((p) => p.userId !== userId);
+    store.usageCounters = store.usageCounters.filter((c) => c.userId !== userId);
+    store.passwordResets = store.passwordResets.filter((r) => r.userId !== userId);
+    saveDb();
+    return true;
+  },
+
+  createPasswordResetToken(userId: string, ttlMinutes = 30): string {
+    const store = loadDb();
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = hashResetToken(rawToken);
+    const now = Date.now();
+    // Prune expired reset records
+    store.passwordResets = store.passwordResets.filter(
+      (r) => !r.usedAt && new Date(r.expiresAt).getTime() > now
+    );
+    store.passwordResets.push({
+      tokenHash,
+      userId,
+      expiresAt: new Date(now + ttlMinutes * 60 * 1000).toISOString(),
+      usedAt: null,
+      createdAt: new Date(now).toISOString(),
+    });
+    saveDb();
+    return rawToken;
+  },
+
+  consumePasswordResetToken(rawToken: string): StoredUser | null {
+    const store = loadDb();
+    const tokenHash = hashResetToken(rawToken.trim());
+    const now = Date.now();
+    const record = store.passwordResets.find(
+      (r) => r.tokenHash === tokenHash && !r.usedAt && new Date(r.expiresAt).getTime() > now
+    );
+    if (!record) return null;
+    record.usedAt = new Date(now).toISOString();
+    saveDb();
+    return store.users.find((u) => u.id === record.userId) ?? null;
+  },
+
   updateUserOnboarding(
     userId: string,
     input: { targetBand: number; examDate: string | null; selfLevel: SelfLevel }
@@ -344,9 +472,8 @@ export const db = {
     const store = loadDb();
     const user = store.users.find((u) => u.id === userId);
     if (!user) return null;
-    if (typeof input.keepAudioHistory === 'boolean') {
-      user.keepAudioHistory = input.keepAudioHistory;
-    }
+    // Until Object Storage (R2/S3) is attached, audio is always deleted after evaluation.
+    user.keepAudioHistory = false;
     if (typeof input.privacyNoticeAccepted === 'boolean') {
       user.privacyNoticeAccepted = input.privacyNoticeAccepted;
     }
@@ -375,6 +502,7 @@ export const db = {
     scenarioId: string;
     topicLabelFa: string;
     firstQuestion: string;
+    cueCard?: Part2Seed | null;
   }): SessionRecord {
     const store = loadDb();
     const sessionId = crypto.randomUUID();
@@ -385,6 +513,8 @@ export const db = {
       part: input.part,
       scenarioId: input.scenarioId,
       topicLabelFa: input.topicLabelFa,
+      cueCard: input.cueCard ?? null,
+      quotaCharged: false, // Charged only when the first real answer is submitted
       startedAt: now,
       finishedAt: null,
       overallBand: null,
@@ -415,6 +545,15 @@ export const db = {
     return session;
   },
 
+  markSessionQuotaCharged(sessionId: string): boolean {
+    const store = loadDb();
+    const session = store.sessions.find((s) => s.id === sessionId);
+    if (!session || session.quotaCharged) return false;
+    session.quotaCharged = true;
+    saveDb();
+    return true;
+  },
+
   getSessionById(sessionId: string): SessionRecord | null {
     return loadDb().sessions.find((s) => s.id === sessionId) ?? null;
   },
@@ -441,8 +580,8 @@ export const db = {
     if (latestTurn && !latestTurn.userTranscript) {
       latestTurn.userTranscript = input.userTranscript;
       latestTurn.hasAudio = input.hasAudio;
-      latestTurn.audioRetained = Boolean(input.audioRetained);
-      latestTurn.audioUrl = input.audioUrl ?? null;
+      latestTurn.audioRetained = false; // Audio is deleted immediately after evaluation
+      latestTurn.audioUrl = null;
       latestTurn.sttSource = input.sttSource;
     }
     if (input.nextExaminerQuestion) {
@@ -505,8 +644,8 @@ export const db = {
       });
     }
 
-    // Persist tomorrow's PracticePlan (always 3 drills)
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    // Persist tomorrow's PracticePlan (Tehran timezone date)
+    const tomorrow = getTehranDateKey(new Date(Date.now() + 24 * 60 * 60 * 1000));
     store.practicePlans.push({
       id: crypto.randomUUID(),
       userId: session.userId,
@@ -597,7 +736,6 @@ export const db = {
     }
 
     const now = Date.now();
-    // Extend from current active expiration if user already has an active subscription
     const active = getActiveSubscription(purchase.userId);
     const baseMs =
       active?.expiresAt && new Date(active.expiresAt).getTime() > now
@@ -634,7 +772,6 @@ export const db = {
     purchase.status = status;
 
     if (status === 'refunded') {
-      // Expire matching subscription if it shares the expiration
       for (const sub of store.subscriptions) {
         if (
           sub.userId === purchase.userId &&

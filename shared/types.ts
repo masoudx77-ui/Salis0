@@ -101,6 +101,8 @@ export interface SessionRecord {
   part: 1 | 2 | 3;
   scenarioId: string;
   topicLabelFa: string;
+  cueCard?: Part2Seed | null;
+  quotaCharged?: boolean;
   startedAt: string;
   finishedAt: string | null;
   overallBand: number | null;

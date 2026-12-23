@@ -1,30 +1,20 @@
-import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
-import { MAX_AUDIO_DURATION_SECONDS, MAX_AUDIO_SIZE_BYTES } from '../../../shared/constants.ts';
+import { ALLOWED_AUDIO_MIME_TYPES, MAX_AUDIO_SIZE_BYTES } from '../../../shared/constants.ts';
 
-const execFileAsync = promisify(execFile);
-
-const FFMPEG_BIN = '/usr/bin/ffmpeg';
-const FFPROBE_BIN = '/usr/bin/ffprobe';
-
-export interface NormalizedAudio {
+export interface ValidatedAudio {
   buffer: Buffer;
-  mimeType: 'audio/wav';
+  mimeType: string;
   durationSec: number;
 }
 
-function extensionFromMime(mimeType: string): string {
-  const clean = mimeType.split(';')[0].trim().toLowerCase();
-  if (clean.includes('mp4') || clean.includes('m4a') || clean.includes('aac')) return 'm4a';
-  if (clean.includes('ogg')) return 'ogg';
-  if (clean.includes('wav')) return 'wav';
-  if (clean.includes('mpeg') || clean.includes('mp3')) return 'mp3';
-  return 'webm';
-}
+const ALLOWED_BASE_MIMES = new Set([
+  ...ALLOWED_AUDIO_MIME_TYPES.map((m) => m.split(';')[0].trim().toLowerCase()),
+  'audio/mp3',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/wav',
+  'audio/x-wav',
+]);
 
 function createAudioError(message: string, status: number): Error {
   const err = new Error(message) as Error & { status?: number };
@@ -32,37 +22,82 @@ function createAudioError(message: string, status: number): Error {
   return err;
 }
 
-async function probeDurationSeconds(filePath: string): Promise<number> {
-  try {
-    const { stdout } = await execFileAsync(
-      FFPROBE_BIN,
-      [
-        '-v',
-        'error',
-        '-show_entries',
-        'format=duration',
-        '-of',
-        'default=noprint_wrappers=1:nokey=1',
-        filePath,
-      ],
-      { timeout: 10_000 }
-    );
-    const parsed = Number.parseFloat(stdout.trim());
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  } catch {
-    return 0;
-  }
+function normalizeMime(rawMime: string): string {
+  const base = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (base === 'audio/x-wav') return 'audio/wav';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base;
 }
 
 /**
- * Validates size/duration and normalizes any uploaded audio buffer to
- * 16 kHz mono 16-bit PCM WAV using ffmpeg (execFile with no shell interpolation).
- * Temporary files are always removed in finally.
+ * Pure TypeScript magic-byte signature check for common browser/WebView audio formats.
+ * Avoids any dependency on native binaries like ffmpeg so the app runs cleanly on
+ * Cloudflare Workers, Linux, macOS, and Windows.
+ */
+function hasValidAudioSignature(buf: Buffer): boolean {
+  if (buf.length < 12) return false;
+  const b0 = buf[0];
+  const b1 = buf[1];
+  const b2 = buf[2];
+  const b3 = buf[3];
+
+  // WAV: "RIFF"...."WAVE"
+  if (
+    b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x41 && buf[10] === 0x56 && buf[11] === 0x45
+  ) {
+    return true;
+  }
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (b0 === 0x1a && b1 === 0x45 && b2 === 0xdf && b3 === 0xa3) {
+    return true;
+  }
+  // OGG: "OggS"
+  if (b0 === 0x4f && b1 === 0x67 && b2 === 0x67 && b3 === 0x53) {
+    return true;
+  }
+  // MP4 / M4A / AAC container: "ftyp" at byte offset 4
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    return true;
+  }
+  // MP3 ID3 tag or MPEG sync frame (0xFF 0xE0..0xFF)
+  if ((b0 === 0x49 && b1 === 0x44 && b2 === 0x33) || (b0 === 0xff && (b1 & 0xe0) === 0xe0)) {
+    return true;
+  }
+  // FLAC: "fLaC"
+  if (b0 === 0x66 && b1 === 0x4c && b2 === 0x61 && b3 === 0x43) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Estimates WAV duration when a standard PCM RIFF header is present; otherwise
+ * returns 0 (client enforces 150s max duration via timer guard).
+ */
+function estimateWavDurationSeconds(buf: Buffer): number {
+  if (
+    buf.length >= 44 &&
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x41 && buf[10] === 0x56 && buf[11] === 0x45
+  ) {
+    const byteRate = buf.readUInt32LE(28);
+    if (byteRate > 0) {
+      return Math.round(((buf.length - 44) / byteRate) * 10) / 10;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Pure JS/TS audio validation (Cloudflare Workers compatible — zero ffmpeg / shell calls).
+ * Gemini multimodal models natively accept audio/webm, audio/mp4, audio/ogg, audio/wav, audio/mpeg, audio/aac.
  */
 export async function normalizeAudioBuffer(
   inputBuffer: Buffer,
   mimeType: string
-): Promise<NormalizedAudio> {
+): Promise<ValidatedAudio> {
   if (!inputBuffer || inputBuffer.length === 0) {
     throw createAudioError('فایل صوتی خالی است. لطفاً دوباره ضبط کنید.', 400);
   }
@@ -70,74 +105,22 @@ export async function normalizeAudioBuffer(
     throw createAudioError('حجم فایل صوتی نباید بیشتر از ۱۰ مگابایت باشد.', 413);
   }
 
-  const workDir = path.join(os.tmpdir(), `spexa-audio-${crypto.randomUUID()}`);
-  const ext = extensionFromMime(mimeType);
-  const inputPath = path.join(workDir, `input.${ext}`);
-  const outputPath = path.join(workDir, 'normalized.wav');
-
-  await fs.mkdir(workDir, { recursive: true });
-  try {
-    await fs.writeFile(inputPath, inputBuffer);
-
-    // Probe input duration before conversion to reject oversized clips quickly
-    const rawDuration = await probeDurationSeconds(inputPath);
-    if (rawDuration > MAX_AUDIO_DURATION_SECONDS + 2) {
-      throw createAudioError(
-        'مدت زمان فایل صوتی نباید بیشتر از ۲ دقیقه و ۳۰ ثانیه باشد.',
-        400
-      );
-    }
-
-    await execFileAsync(
-      FFMPEG_BIN,
-      [
-        '-y',
-        '-i',
-        inputPath,
-        '-t',
-        String(MAX_AUDIO_DURATION_SECONDS + 5),
-        '-vn',
-        '-ac',
-        '1',
-        '-ar',
-        '16000',
-        '-acodec',
-        'pcm_s16le',
-        '-f',
-        'wav',
-        outputPath,
-      ],
-      { timeout: 25_000, maxBuffer: 2 * 1024 * 1024 }
-    );
-
-    const outDuration = await probeDurationSeconds(outputPath);
-    const effectiveDuration = outDuration || rawDuration;
-    if (effectiveDuration > MAX_AUDIO_DURATION_SECONDS + 2) {
-      throw createAudioError(
-        'مدت زمان فایل صوتی نباید بیشتر از ۲ دقیقه و ۳۰ ثانیه باشد.',
-        400
-      );
-    }
-
-    const wavBuffer = await fs.readFile(outputPath);
-    if (wavBuffer.length < 100) {
-      throw createAudioError('صدای ضبط‌شده قابل پردازش نیست. لطفاً واضح‌تر صحبت کنید.', 400);
-    }
-
-    return {
-      buffer: wavBuffer,
-      mimeType: 'audio/wav',
-      durationSec: Math.round(effectiveDuration * 10) / 10,
-    };
-  } catch (err) {
-    if ((err as { status?: number })?.status) {
-      throw err;
-    }
+  const baseRaw = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_BASE_MIMES.has(baseRaw)) {
     throw createAudioError(
-      'پردازش فایل صوتی ناموفق بود. فرمت صدا پشتیبانی نمی‌شود یا فایل ناقص است.',
+      'فرمت فایل صوتی پشتیبانی نمی‌شود. لطفاً با فرمت MP4، WebM، OGG یا WAV ضبط کنید.',
       400
     );
-  } finally {
-    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
+
+  if (!hasValidAudioSignature(inputBuffer)) {
+    throw createAudioError('محتوای فایل صوتی معتبر نیست. لطفاً دوباره ضبط کنید.', 400);
+  }
+
+  const cleanMime = normalizeMime(mimeType);
+  return {
+    buffer: inputBuffer,
+    mimeType: cleanMime,
+    durationSec: estimateWavDurationSeconds(inputBuffer),
+  };
 }

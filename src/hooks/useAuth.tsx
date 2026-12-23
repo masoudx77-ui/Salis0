@@ -18,6 +18,7 @@ interface AuthContextValue {
     keepAudioHistory?: boolean;
     privacyNoticeAccepted?: boolean;
   }) => Promise<PublicUser>;
+  deleteAccount: (password: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -94,6 +95,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const deleteAccount = useCallback(async (password: string) => {
+    await apiRequest<{ ok: boolean }>('/api/auth/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ password }),
+    });
+    setMemoryAuthToken(null);
+    setUser(null);
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -105,6 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         logout,
         saveOnboarding,
         updateSettings,
+        deleteAccount,
       }}
     >
       {children}

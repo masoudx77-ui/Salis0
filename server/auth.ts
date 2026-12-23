@@ -60,12 +60,18 @@ export function verifyCsrfOnMutation(req: Request, res: Response, next: NextFunc
     next();
     return;
   }
-  // If using Authorization Bearer header rather than cookie, CSRF does not apply.
+  // Bearer header requests are immune to ambient-cookie CSRF (extractToken ignores cookie when Bearer is sent).
   if (req.headers.authorization?.startsWith('Bearer ')) {
     next();
     return;
   }
-  // Allow explicit custom header used by our SPA fetch wrapper.
+  // No session cookie present -> nothing to hijack via CSRF (login/signup still protected by rate limits).
+  const hasSessionCookie = Boolean(req.cookies?.[config.cookieName]);
+  if (!hasSessionCookie) {
+    next();
+    return;
+  }
+  // Explicit custom header used by our SPA fetch wrapper.
   if (req.headers['x-requested-with'] === 'SpexaApp') {
     next();
     return;
@@ -82,10 +88,9 @@ export function verifyCsrfOnMutation(req: Request, res: Response, next: NextFunc
     } catch {
       // Fall through to reject
     }
-    res.status(403).json({ error: 'درخواست نامعتبر است. لطفاً صفحه را تازه کنید.' });
-    return;
   }
-  next();
+  // Fail closed when both custom header and verified matching Origin are missing/invalid.
+  res.status(403).json({ error: 'درخواست نامعتبر است. لطفاً صفحه را تازه کنید.' });
 }
 
 export function attachUser(req: AuthedRequest, _res: Response, next: NextFunction): void {

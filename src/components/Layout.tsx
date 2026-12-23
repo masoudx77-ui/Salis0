@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChart3, CreditCard, Home, Mic } from 'lucide-react';
+import { BarChart3, CreditCard, Home, Mic, Settings } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -190,12 +190,13 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
         aria-label="ناوبری موبایل"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
       >
-        <div className="grid h-15 grid-cols-4 items-center">
+        <div className="grid h-15 grid-cols-5 items-center">
           {[
             { path: '/', label: 'خانه', Icon: Home },
             { path: '/practice', label: 'تمرین', Icon: Mic },
             { path: '/dashboard', label: 'داشبورد', Icon: BarChart3 },
             { path: '/pricing', label: 'تعرفه‌ها', Icon: CreditCard },
+            { path: '/settings', label: 'تنظیمات', Icon: Settings },
           ].map(({ path, label, Icon }) => {
             const active = currentPath === path;
             return (

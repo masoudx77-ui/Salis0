@@ -19,10 +19,11 @@ function SpexaRouter() {
   const { loading } = useAuth();
 
   const navigate = useCallback((nextPath: string) => {
-    if (nextPath !== window.location.pathname) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (nextPath !== currentFull) {
       window.history.pushState({}, '', nextPath);
     }
-    setPath(nextPath);
+    setPath(nextPath.split('?')[0] || '/');
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
@@ -34,38 +35,42 @@ function SpexaRouter() {
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
 
+  const pathname = path.split('?')[0] || '/';
   let content = <LandingPage onNavigate={navigate} />;
 
   if (
     loading &&
-    (path === '/onboarding' || path === '/dashboard' || path === '/practice' || path === '/settings')
+    (pathname === '/onboarding' ||
+      pathname === '/dashboard' ||
+      pathname === '/practice' ||
+      pathname === '/settings')
   ) {
     content = (
       <div className="mx-auto max-w-2xl px-5 py-16 text-center text-sm text-slate-500">
         در حال بارگذاری اطلاعات حساب...
       </div>
     );
-  } else if (path === '/login') {
+  } else if (pathname === '/login') {
     content = <LoginPage onNavigate={navigate} />;
-  } else if (path === '/signup') {
+  } else if (pathname === '/signup') {
     content = <SignupPage onNavigate={navigate} />;
-  } else if (path === '/onboarding') {
+  } else if (pathname === '/onboarding') {
     content = <OnboardingPage onNavigate={navigate} />;
-  } else if (path === '/practice') {
+  } else if (pathname === '/practice') {
     content = <PracticePage onNavigate={navigate} />;
-  } else if (path.startsWith('/report/')) {
-    const sessionId = path.slice('/report/'.length).trim();
+  } else if (pathname.startsWith('/report/')) {
+    const sessionId = pathname.slice('/report/'.length).trim();
     content = <ReportPage sessionId={sessionId} onNavigate={navigate} />;
-  } else if (path === '/dashboard') {
+  } else if (pathname === '/dashboard') {
     content = <DashboardPage onNavigate={navigate} />;
-  } else if (path === '/pricing') {
+  } else if (pathname === '/pricing') {
     content = <PricingPage onNavigate={navigate} />;
-  } else if (path === '/settings') {
+  } else if (pathname === '/settings') {
     content = <SettingsPage onNavigate={navigate} />;
   }
 
   return (
-    <Layout currentPath={path} onNavigate={navigate}>
+    <Layout currentPath={pathname} onNavigate={navigate}>
       {content}
     </Layout>
   );

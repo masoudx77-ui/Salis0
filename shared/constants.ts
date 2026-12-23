@@ -17,6 +17,7 @@ export interface PricingPlan {
 
 export const FREE_WEEKLY_SESSION_LIMIT = 3;
 export const PRO_MONTHLY_FAIR_USE_LIMIT = 80;
+export const EXAM_SPRINT_SESSION_LIMIT = 40;
 export const MAX_AUDIO_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_AUDIO_DURATION_SECONDS = 150; // 2.5 minutes
 export const DAILY_AI_CALL_LIMIT_FREE = 25;
@@ -67,7 +68,7 @@ export const PRICING_PLANS: PricingPlan[] = [
       'دسترسی کامل به بخش‌های ۱، ۲ و ۳',
       'گزارش کامل ۴ معیار شامل تلفظ از روی صدا',
       'تاریخچه خطاها، نمودار روند و برنامه روزانه',
-      'سقف مصرف منصفانه تا ۸۰ جلسه در ماه',
+      'سقف مصرف منصفانه تا ۴۰ جلسه در ۱۴ روز',
     ],
   },
   {

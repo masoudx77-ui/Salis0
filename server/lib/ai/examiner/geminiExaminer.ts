@@ -265,7 +265,7 @@ export class GeminiExaminerProvider implements ExaminerProvider {
     const effectiveHasAudio = input.hasAudio && clipsToAttach.length > 0;
 
     if (effectiveHasAudio) {
-      clipsToAttach.slice(-5).forEach((clip, idx) => {
+      clipsToAttach.slice(-8).forEach((clip, idx) => {
         baseContent.push({
           type: 'text',
           text: `Audio clip ${idx + 1} (candidate response):`,
@@ -283,7 +283,7 @@ export class GeminiExaminerProvider implements ExaminerProvider {
       text: [
         `Evaluate this IELTS Speaking Part ${input.part} session (Topic: ${input.topicLabelFa}).`,
         effectiveHasAudio
-          ? `Audio clips attached: ${Math.min(clipsToAttach.length, 5)}. Assess pronunciation directly from the audio.`
+          ? `Audio clips attached: ${Math.min(clipsToAttach.length, 8)}. Assess pronunciation directly from the audio.`
           : 'No audio clips available (transcript only). Set pronunciation=null, provisional=true, confidence="low".',
         'Session transcript:',
         transcriptBlock || '[Empty session]',
@@ -356,6 +356,18 @@ export class GeminiExaminerProvider implements ExaminerProvider {
             c.pronunciation = null;
           } else if (typeof c.pronunciation === 'number') {
             c.pronunciation = roundToHalf(c.pronunciation);
+          }
+
+          // Recompute overall_band from assessed criteria average so LLM arithmetic slips cannot skew scores
+          const scoredValues = [
+            c.fluency_coherence,
+            c.lexical_resource,
+            c.grammatical_range_accuracy,
+            effectiveHasAudio ? c.pronunciation : null,
+          ].filter((v): v is number => typeof v === 'number');
+          if (scoredValues.length >= 3) {
+            const avg = scoredValues.reduce((sum, v) => sum + v, 0) / scoredValues.length;
+            rawParsed.overall_band = roundToHalf(avg);
           }
         }
         if (Array.isArray(rawParsed.top_errors) && rawParsed.top_errors.length > 3) {

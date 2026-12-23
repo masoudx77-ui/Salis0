@@ -1,22 +1,33 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import {
+  EXAM_SPRINT_SESSION_LIMIT,
+  FREE_WEEKLY_SESSION_LIMIT,
+  PRO_MONTHLY_FAIR_USE_LIMIT,
+} from '../../shared/constants.ts';
+import type { SttSource } from '../../shared/types.ts';
 import { requireAuth, type AuthedRequest } from '../auth.ts';
 import { config } from '../config.ts';
-import { db, isUserPro } from '../db.ts';
+import {
+  db,
+  getMonthlySessionsUsed,
+  getSessionLimitForUser,
+  getUsageCounter,
+  isUserPro,
+} from '../db.ts';
+import { audioAi, ensureGeminiKey } from '../lib/ai/geminiClient.ts';
 import { getExaminerProvider, getSTTProvider } from '../lib/ai/index.ts';
+import { GroqWhisperProvider } from '../lib/ai/stt/groqWhisper.ts';
 import { normalizeAudioBuffer } from '../lib/audio/normalize.ts';
 import { maskSessionForViewer } from '../lib/reportMasking.ts';
 import { rateLimitAi } from '../middleware/rateLimit.ts';
 import { handleSingleAudioUpload } from '../middleware/upload.ts';
-import type { SttSource } from '../../shared/types.ts';
 
 export const aiRouter = Router();
 
-// Ephemeral in-memory normalized audio clips held ONLY until evaluation completes,
-// ensuring default privacy deletion after scoring.
 interface CachedAudioClip {
   buffer: Buffer;
-  mimeType: 'audio/wav';
+  mimeType: string;
   durationSec: number;
 }
 
@@ -27,8 +38,12 @@ interface SessionAudioBucket {
 
 const sessionAudioCache = new Map<string, SessionAudioBucket>();
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const MAX_CLIPS_PER_SESSION = 5;
+const MAX_CLIPS_PER_SESSION = 8;
 const MAX_BYTES_PER_SESSION = 20 * 1024 * 1024;
+
+// Bounded cache for cloud TTS examiner prompts
+const ttsCache = new Map<string, string>();
+const MAX_TTS_CACHE_ITEMS = 40;
 
 function pruneAudioCache() {
   const now = Date.now();
@@ -43,7 +58,6 @@ function appendSessionClip(key: string, clip: CachedAudioClip) {
   pruneAudioCache();
   const existing = sessionAudioCache.get(key);
   const clips = existing ? [...existing.clips, clip] : [clip];
-  // Cap count and total memory footprint
   while (clips.length > MAX_CLIPS_PER_SESSION) {
     clips.shift();
   }
@@ -54,6 +68,14 @@ function appendSessionClip(key: string, clip: CachedAudioClip) {
     clips.shift();
   }
   sessionAudioCache.set(key, { clips, updatedAt: Date.now() });
+}
+
+function isTransientUpstreamError(err: unknown): boolean {
+  const status =
+    (err as { status?: number; statusCode?: number })?.status ||
+    (err as { statusCode?: number })?.statusCode ||
+    0;
+  return status === 429 || status >= 500;
 }
 
 function extractApiError(err: unknown, fallbackFa: string): { status: number; message: string } {
@@ -86,7 +108,74 @@ function extractApiError(err: unknown, fallbackFa: string): { status: number; me
 
 aiRouter.use(requireAuth);
 
-// Transcribe standalone audio buffer using configured cloud STTProvider (normalized to 16 kHz mono WAV)
+// Cached cloud TTS endpoint (fallback for Android WebViews lacking good en-GB voices)
+aiRouter.post('/tts', rateLimitAi(30), async (req: AuthedRequest, res) => {
+  const parsed = z
+    .object({
+      text: z.string().trim().min(1).max(600),
+      lang: z.enum(['en-GB', 'en-US']).default('en-GB'),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'متن پخش صوتی معتبر نیست.' });
+    return;
+  }
+
+  const cacheKey = `${parsed.data.lang}:${parsed.data.text}`;
+  const cached = ttsCache.get(cacheKey);
+  if (cached) {
+    res.json({ audioBase64: cached, mimeType: 'audio/wav' });
+    return;
+  }
+
+  try {
+    ensureGeminiKey();
+    const interaction = await audioAi.interactions.create({
+      model: config.geminiTtsModel,
+      input: [
+        {
+          type: 'text',
+          text: parsed.data.text,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: 'Calm, clear, polite IELTS speaking examiner voice',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: parsed.data.lang,
+            voice: 'Kore',
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const data = interaction.output_audio?.data;
+    if (!data) {
+      res.status(502).json({ error: 'تولید صدای آزمون‌گیرنده ناموفق بود.' });
+      return;
+    }
+
+    if (ttsCache.size >= MAX_TTS_CACHE_ITEMS) {
+      const oldestKey = ttsCache.keys().next().value;
+      if (oldestKey) ttsCache.delete(oldestKey);
+    }
+    ttsCache.set(cacheKey, data);
+
+    res.json({ audioBase64: data, mimeType: 'audio/wav' });
+  } catch (err) {
+    const { status, message } = extractApiError(err, 'پخش صوتی ابری در دسترس نیست.');
+    res.status(status).json({ error: message });
+  }
+});
+
+// Transcribe standalone audio buffer using configured cloud STTProvider (pure TS validation, no ffmpeg)
 aiRouter.post('/transcribe', rateLimitAi(20), handleSingleAudioUpload, async (req: AuthedRequest, res) => {
   if (!req.file?.buffer?.length) {
     res.status(400).json({ error: 'فایل صوتی ارسال نشده است.' });
@@ -94,17 +183,17 @@ aiRouter.post('/transcribe', rateLimitAi(20), handleSingleAudioUpload, async (re
   }
 
   try {
-    const normalized = await normalizeAudioBuffer(
+    const validated = await normalizeAudioBuffer(
       req.file.buffer,
       req.file.mimetype || 'audio/webm'
     );
     const stt = getSTTProvider();
-    const result = await stt.transcribe(normalized.buffer, normalized.mimeType, 'en');
+    const result = await stt.transcribe(validated.buffer, validated.mimeType, 'en');
     res.json({
       text: result.text,
       segments: result.segments,
       source: result.source,
-      durationSec: normalized.durationSec,
+      durationSec: validated.durationSec,
     });
   } catch (err) {
     const { status, message } = extractApiError(err, 'تبدیل صدا به متن انجام نشد. لطفاً دوباره تلاش کنید.');
@@ -112,10 +201,8 @@ aiRouter.post('/transcribe', rateLimitAi(20), handleSingleAudioUpload, async (re
   }
 });
 
-// Handle one LIVE practice turn:
-// - Normalizes uploaded audio via ffmpeg (16 kHz mono WAV, max 10 MB, max 150s)
-// - Default GeminiAudioProvider: sends audio directly in LIVE mode -> verbatim transcript + next question
-// - Fallback GroqWhisperProvider / WebSpeechProvider: transcript-only, marks provisional/no-audio for pronunciation
+// Handle one LIVE practice turn with automatic Gemini -> Groq transcript-only fallback on transient failures.
+// Weekly/monthly quota is charged ONLY once per session on its first answered turn.
 aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async (req: AuthedRequest, res) => {
   const bodySchema = z.object({
     sessionId: z.string().min(1),
@@ -135,6 +222,35 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
     return;
   }
 
+  // Enforce quota right before charging the first answered turn
+  if (!session.quotaCharged) {
+    const limits = getSessionLimitForUser(req.user!.id);
+    if (limits.plan === 'free') {
+      const usage = getUsageCounter(req.user!.id);
+      if (usage.sessionsUsed >= FREE_WEEKLY_SESSION_LIMIT) {
+        res.status(403).json({
+          error: 'سهمیه ۳ جلسه هفتگی طرح رایگان شما تمام شده است. برای ادامه طرح خود را ارتقا دهید.',
+          code: 'QUOTA_EXCEEDED',
+        });
+        return;
+      }
+    } else {
+      const monthlyUsed = getMonthlySessionsUsed(req.user!.id);
+      const cap = limits.monthlyLimit ?? PRO_MONTHLY_FAIR_USE_LIMIT;
+      if (monthlyUsed >= cap) {
+        const capLabel =
+          limits.plan === 'exam_sprint'
+            ? `${EXAM_SPRINT_SESSION_LIMIT} جلسه در ۱۴ روز`
+            : `${PRO_MONTHLY_FAIR_USE_LIMIT} جلسه در ماه`;
+        res.status(403).json({
+          error: `سقف مصرف منصفانه (${capLabel}) تکمیل شده است.`,
+          code: 'FAIR_USE_LIMIT',
+        });
+        return;
+      }
+    }
+  }
+
   const currentTurn = session.turns[session.turns.length - 1];
   if (!currentTurn) {
     res.status(400).json({ error: 'سوال فعلی در این جلسه یافت نشد.' });
@@ -145,12 +261,12 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
   let userTranscript = (parsed.data.manualTranscript || '').trim();
   let sttSource: SttSource | null = parsed.data.sttSource || null;
   let audioForExaminer: { buffer: Buffer; mimeType: string } | null = null;
+  let validatedAudio: CachedAudioClip | null = null;
   let turnHasAudio = false;
 
   if (req.file?.buffer?.length) {
-    let normalized: CachedAudioClip;
     try {
-      normalized = await normalizeAudioBuffer(
+      validatedAudio = await normalizeAudioBuffer(
         req.file.buffer,
         req.file.mimetype || 'audio/webm'
       );
@@ -164,10 +280,9 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
     }
 
     if (config.sttProvider === 'groq_whisper' && !userTranscript) {
-      // Explicit transcript-only fallback: pronunciation must remain null / provisional
       try {
         const stt = getSTTProvider();
-        const sttRes = await stt.transcribe(normalized.buffer, normalized.mimeType, 'en');
+        const sttRes = await stt.transcribe(validatedAudio.buffer, validatedAudio.mimeType, 'en');
         userTranscript = sttRes.text;
         sttSource = 'groq_whisper';
         turnHasAudio = false;
@@ -180,14 +295,11 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
         return;
       }
     } else {
-      // Default cloud audio-aware path (GeminiAudioProvider)
-      audioForExaminer = { buffer: normalized.buffer, mimeType: normalized.mimeType };
+      audioForExaminer = { buffer: validatedAudio.buffer, mimeType: validatedAudio.mimeType };
       sttSource = 'gemini_audio';
       turnHasAudio = true;
-      appendSessionClip(cacheKey, normalized);
     }
   } else if (userTranscript) {
-    // Manual text or browser WebSpeech demo fallback -> strictly provisional, no audio
     sttSource = sttSource || 'web_speech_demo';
     turnHasAudio = false;
   }
@@ -202,25 +314,56 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
     .filter((t) => t.userTranscript)
     .map((t) => ({ question: t.question, userTranscript: t.userTranscript }));
 
+  const examiner = getExaminerProvider();
   try {
-    const examiner = getExaminerProvider();
-    const output = await examiner.generateTurn({
-      part: session.part,
-      targetBand: req.user!.targetBand,
-      topicLabelFa: session.topicLabelFa,
-      history,
-      currentQuestion: currentTurn.question,
-      userTranscript,
-      userAudio: audioForExaminer,
-    });
+    let output;
+    try {
+      output = await examiner.generateTurn({
+        part: session.part,
+        targetBand: req.user!.targetBand,
+        topicLabelFa: session.topicLabelFa,
+        history,
+        currentQuestion: currentTurn.question,
+        userTranscript,
+        userAudio: audioForExaminer,
+      });
+      if (turnHasAudio && validatedAudio) {
+        appendSessionClip(cacheKey, validatedAudio);
+      }
+    } catch (primaryErr) {
+      // Automatic fallback to Groq Whisper (transcript-only -> provisional!) on transient Gemini failure
+      if (audioForExaminer && validatedAudio && config.groqApiKey && isTransientUpstreamError(primaryErr)) {
+        const groq = new GroqWhisperProvider();
+        const sttRes = await groq.transcribe(validatedAudio.buffer, validatedAudio.mimeType, 'en');
+        userTranscript = sttRes.text;
+        sttSource = 'groq_whisper';
+        turnHasAudio = false;
+        audioForExaminer = null;
+        output = await examiner.generateTurn({
+          part: session.part,
+          targetBand: req.user!.targetBand,
+          topicLabelFa: session.topicLabelFa,
+          history,
+          currentQuestion: currentTurn.question,
+          userTranscript,
+          userAudio: null,
+        });
+      } else {
+        throw primaryErr;
+      }
+    }
 
     const finalTranscript = (output.transcript || userTranscript || '').trim();
-    if (!finalTranscript && audioForExaminer) {
-      // Silent or unintelligible audio — avoid inventing an answer
+    if (!finalTranscript && turnHasAudio) {
       res.status(400).json({
         error: 'صدای واضحی در فایل ضبط‌شده شنیده نشد. لطفاً نزدیک‌تر به میکروفون صحبت کنید و دوباره ضبط کنید.',
       });
       return;
+    }
+
+    // Charge session quota ONLY on the first real answered turn
+    if (db.markSessionQuotaCharged(session.id)) {
+      db.incrementSessionsCount(req.user!.id);
     }
 
     const nextText = output.shouldEnd
@@ -231,7 +374,7 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
       sessionId: session.id,
       userTranscript: finalTranscript,
       hasAudio: turnHasAudio,
-      audioRetained: turnHasAudio && Boolean(req.user!.keepAudioHistory),
+      audioRetained: false,
       sttSource,
       nextExaminerQuestion: nextText || null,
     });
@@ -256,8 +399,7 @@ aiRouter.post('/examiner/turn', rateLimitAi(18), handleSingleAudioUpload, async 
   }
 });
 
-// Run final IELTS evaluation for the session.
-// Always deletes ephemeral server audio after evaluation (default privacy guarantee).
+// Run final IELTS evaluation and immediately delete ephemeral audio from server memory
 aiRouter.post('/examiner/evaluate', rateLimitAi(10), async (req: AuthedRequest, res) => {
   const schema = z.object({
     sessionId: z.string().min(1),
@@ -292,7 +434,6 @@ aiRouter.post('/examiner/evaluate', rateLimitAi(10), async (req: AuthedRequest, 
   const hasGeminiAudioTurn = answeredTurns.some(
     (t) => t.hasAudio && t.sttSource === 'gemini_audio'
   );
-  // Strict v2 rule: transcript-only fallbacks force audio_available=false, pronunciation=null, provisional=true
   const audioAvailable = hasGeminiAudioTurn && audioClips.length > 0;
 
   try {
@@ -310,7 +451,6 @@ aiRouter.post('/examiner/evaluate', rateLimitAi(10), async (req: AuthedRequest, 
     });
 
     const updated = db.completeSession(session.id, evaluation);
-    // Delete ephemeral audio immediately after evaluation (privacy default)
     sessionAudioCache.delete(cacheKey);
 
     const masked = updated ? maskSessionForViewer(updated, isUserPro(req.user!.id)) : null;

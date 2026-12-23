@@ -36,6 +36,13 @@ interface DashboardData {
     createdAt: string;
   }>;
   practicePlans: PracticePlanRecord[];
+  activeSessions?: Array<{
+    id: string;
+    part: 1 | 2 | 3;
+    topicLabelFa: string;
+    startedAt: string;
+    answeredCount: number;
+  }>;
   history: Array<{
     id: string;
     part: 1 | 2 | 3;
@@ -44,6 +51,9 @@ interface DashboardData {
     finishedAt: string | null;
     status: 'active' | 'completed';
     overallBand: number | null;
+    audioAvailable?: boolean;
+    provisional?: boolean;
+    reportTier?: 'full' | 'basic';
   }>;
 }
 
@@ -168,7 +178,10 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             {data.isPro && data.monthlyFairUseLimit !== null && (
               <>
                 {' '}
-                · مصرف ماهانه:{' '}
+                ·{' '}
+                {user.activePlan === 'exam_sprint'
+                  ? 'مصرف پاس ۱۴ روزه:'
+                  : 'مصرف ماهانه:'}{' '}
                 <span className="tabular-nums">
                   {toPersianDigits(data.monthlySessionsUsed)} از{' '}
                   {toPersianDigits(data.monthlyFairUseLimit)}
@@ -214,6 +227,32 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           </p>
         </div>
       </div>
+
+      {/* Active unfinished sessions resume strip */}
+      {data.activeSessions && data.activeSessions.length > 0 && (
+        <div className="rounded-2xl border border-teal-200 bg-teal-50/60 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-teal-950">جلسات ناتمام آماده ادامه</h2>
+              <p className="mt-0.5 text-xs text-teal-800">
+                می‌توانید مصاحبه‌های نیمه‌کاره خود را دقیقاً از همان سوال ادامه دهید.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {data.activeSessions.slice(0, 3).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => onNavigate(`/practice?session=${s.id}`)}
+                  className="min-h-[38px] rounded-lg bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+                >
+                  ادامه بخش {toPersianDigits(s.part)} · {s.topicLabelFa}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {data.historyLocked ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
@@ -363,6 +402,14 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                             <p className="font-medium text-slate-900">
                               بخش {toPersianDigits(row.part)} · {row.topicLabelFa}
                             </p>
+                            {row.status === 'completed' && (
+                              <p className="mt-0.5 text-[11px] text-slate-500">
+                                {row.provisional || row.audioAvailable === false
+                                  ? 'موقتی (بدون صوت)'
+                                  : 'ارزیابی صوتی'}{' '}
+                                · {row.reportTier === 'basic' ? 'گزارش پایه' : 'گزارش کامل'}
+                              </p>
+                            )}
                           </td>
                           <td className="whitespace-nowrap py-3 text-xs text-slate-600">
                             {formatPersianDate(row.finishedAt || row.startedAt)}
@@ -380,7 +427,13 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                                 مشاهده گزارش
                               </button>
                             ) : (
-                              <span className="text-xs text-slate-400">در انتظار ارزیابی</span>
+                              <button
+                                type="button"
+                                onClick={() => onNavigate(`/practice?session=${row.id}`)}
+                                className="text-xs font-semibold text-slate-700 hover:underline"
+                              >
+                                ادامه جلسه
+                              </button>
                             )}
                           </td>
                         </tr>

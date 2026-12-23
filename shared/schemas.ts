@@ -104,6 +104,33 @@ export const startSessionSchema = z.object({
   scenarioId: z.string().min(1),
   topicLabelFa: z.string().min(1),
   firstQuestion: z.string().min(1),
+  cueCard: z
+    .object({
+      id: z.string(),
+      topicEn: z.string(),
+      topicFa: z.string(),
+      prompt: z.string(),
+      bulletPoints: z.array(z.string()),
+      followUp: z.string(),
+    })
+    .optional()
+    .nullable(),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('لطفاً یک ایمیل معتبر وارد کنید.').toLowerCase(),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().trim().min(10, 'کد بازیابی معتبر نیست.'),
+  newPassword: z
+    .string()
+    .min(8, 'رمز عبور جدید باید حداقل ۸ کاراکتر باشد.')
+    .max(100, 'رمز عبور بیش از حد طولانی است.'),
+});
+
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, 'برای حذف حساب، وارد کردن رمز عبور الزامی است.'),
 });
 
 export const checkoutSchema = z.object({

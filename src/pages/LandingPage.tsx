@@ -12,6 +12,9 @@ import {
 import { PRICING_PLANS } from '../../shared/constants';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { formatBand, toPersianDigits } from '../lib/persian';
+import { browserTTS } from '../lib/tts';
+
+const IS_BAZAAR_CHANNEL = import.meta.env.VITE_CHANNEL === 'bazaar';
 
 interface LandingPageProps {
   onNavigate: (path: string) => void;
@@ -38,11 +41,13 @@ const FAQ_ITEMS = [
   },
   {
     q: 'در پلن رایگان چه امکاناتی دارم؟',
-    a: 'با حساب رایگان می‌توانید هفته‌ای ۳ جلسه کامل در بخش ۱ (سوالات شخصی) تمرین کنید و گزارش ۴ معیار به همراه ۳ خطای اصلی به فارسی بگیرید.',
+    a: 'با حساب رایگان می‌توانید هفته‌ای ۳ جلسه در بخش ۱ (سوالات شخصی) تمرین کنید. اولین جلسه تکمیل‌شده شما گزارش کامل ۴ معیار به همراه ۳ خطا و تمرین فردا را دریافت می‌کند؛ جلسات رایگان بعدی گزارش پایه (نمره تخمینی کل + ۱ خطای مهم) دارند.',
   },
   {
     q: 'آیا روی گوشی اندروید و بدون نیاز به لپ‌تاپ کار می‌کند؟',
-    a: 'بله. رابط کاربری با تمرکز روی موبایل و دکمه نگهداشتنی (Push-to-Talk) طراحی شده و می‌توانید آن را به‌صورت اپلیکیشن وب (PWA) روی صفحه اصلی گوشی نصب کنید.',
+    a: IS_BAZAAR_CHANNEL
+      ? 'بله. رابط کاربری با تمرکز روی موبایل و دکمه نگهداشتنی (Push-to-Talk) طراحی شده و مستقیماً روی گوشی اندروید اجرا می‌شود.'
+      : 'بله. رابط کاربری با تمرکز روی موبایل و دکمه نگهداشتنی (Push-to-Talk) طراحی شده و می‌توانید آن را به‌صورت اپلیکیشن وب (PWA) روی صفحه اصلی گوشی نصب کنید.',
   },
 ];
 
@@ -52,24 +57,18 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   const [isPlayingDemo, setIsPlayingDemo] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
-  const handlePlaySample = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setIsPlayingDemo(false);
-      return;
-    }
+  const handlePlaySample = async () => {
     if (isPlayingDemo) {
-      window.speechSynthesis.cancel();
+      browserTTS.stop();
       setIsPlayingDemo(false);
       return;
     }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(DEMO_QUESTION);
-    utterance.lang = 'en-GB';
-    utterance.rate = 0.95;
-    utterance.onend = () => setIsPlayingDemo(false);
-    utterance.onerror = () => setIsPlayingDemo(false);
     setIsPlayingDemo(true);
-    window.speechSynthesis.speak(utterance);
+    try {
+      await browserTTS.speak(DEMO_QUESTION, 'en-GB');
+    } finally {
+      setIsPlayingDemo(false);
+    }
   };
 
   return (

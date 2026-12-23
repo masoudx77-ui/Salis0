@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  EXAM_SPRINT_SESSION_LIMIT,
   FREE_WEEKLY_SESSION_LIMIT,
   PRO_MONTHLY_FAIR_USE_LIMIT,
 } from '../../shared/constants.ts';
@@ -7,8 +8,8 @@ import { startSessionSchema } from '../../shared/schemas.ts';
 import { requireAuth, type AuthedRequest } from '../auth.ts';
 import {
   db,
-  getActiveSubscription,
   getMonthlySessionsUsed,
+  getSessionLimitForUser,
   getUsageCounter,
 } from '../db.ts';
 import { maskSessionForViewer } from '../lib/reportMasking.ts';
@@ -18,7 +19,7 @@ export const sessionsRouter = Router();
 sessionsRouter.use(requireAuth);
 
 sessionsRouter.get('/', (req: AuthedRequest, res) => {
-  const isPro = Boolean(getActiveSubscription(req.user!.id));
+  const isPro = getSessionLimitForUser(req.user!.id).plan !== 'free';
   const sessions = db.listUserSessions(req.user!.id).map((s) => maskSessionForViewer(s, isPro));
   res.json({ sessions });
 });
@@ -29,7 +30,7 @@ sessionsRouter.get('/:id', (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'جلسه تمرین مورد نظر یافت نشد.' });
     return;
   }
-  const isPro = Boolean(getActiveSubscription(req.user!.id));
+  const isPro = getSessionLimitForUser(req.user!.id).plan !== 'free';
   res.json({ session: maskSessionForViewer(session, isPro) });
 });
 
@@ -40,10 +41,10 @@ sessionsRouter.post('/', (req: AuthedRequest, res) => {
     return;
   }
 
-  const activeSub = getActiveSubscription(req.user!.id);
-  const isPro = Boolean(activeSub);
+  const limits = getSessionLimitForUser(req.user!.id);
+  const isPro = limits.plan !== 'free';
 
-  // Server-side Freemium enforcement: Free = 3 sessions/week, Part 1 only
+  // Server-side Freemium enforcement: Free = Part 1 only
   if (!isPro && parsed.data.part !== 1) {
     res.status(403).json({
       error: 'دسترسی به بخش‌های ۲ و ۳ ویژه اشتراک حرفه‌ای است. با طرح رایگان می‌توانید بخش ۱ را تمرین کنید.',
@@ -52,6 +53,7 @@ sessionsRouter.post('/', (req: AuthedRequest, res) => {
     return;
   }
 
+  // Check quota up front, but DO NOT deduct until the first real answer is recorded in /api/ai/examiner/turn
   if (!isPro) {
     const usage = getUsageCounter(req.user!.id);
     if (usage.sessionsUsed >= FREE_WEEKLY_SESSION_LIMIT) {
@@ -62,11 +64,15 @@ sessionsRouter.post('/', (req: AuthedRequest, res) => {
       return;
     }
   } else {
-    // Pro fair-use monthly cap: 80 sessions/month
     const monthlyUsed = getMonthlySessionsUsed(req.user!.id);
-    if (monthlyUsed >= PRO_MONTHLY_FAIR_USE_LIMIT) {
+    const cap = limits.monthlyLimit ?? PRO_MONTHLY_FAIR_USE_LIMIT;
+    if (monthlyUsed >= cap) {
+      const capLabel =
+        limits.plan === 'exam_sprint'
+          ? `${EXAM_SPRINT_SESSION_LIMIT} جلسه در ۱۴ روز`
+          : `${PRO_MONTHLY_FAIR_USE_LIMIT} جلسه در ماه`;
       res.status(403).json({
-        error: 'سقف مصرف منصفانه ماهانه (۸۰ جلسه در ماه) تکمیل شده است. سهمیه در ابتدای ماه جدید بازنشانی می‌شود.',
+        error: `سقف مصرف منصفانه (${capLabel}) تکمیل شده است.`,
         code: 'FAIR_USE_LIMIT',
       });
       return;
@@ -79,8 +85,8 @@ sessionsRouter.post('/', (req: AuthedRequest, res) => {
     scenarioId: parsed.data.scenarioId,
     topicLabelFa: parsed.data.topicLabelFa,
     firstQuestion: parsed.data.firstQuestion,
+    cueCard: parsed.data.cueCard ?? null,
   });
 
-  db.incrementSessionsCount(req.user!.id);
   res.status(201).json({ session });
 });

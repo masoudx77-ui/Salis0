@@ -1,7 +1,11 @@
 import { Router } from 'express';
-import { PRO_MONTHLY_FAIR_USE_LIMIT } from '../../shared/constants.ts';
 import { requireAuth, type AuthedRequest } from '../auth.ts';
-import { db, getMonthlySessionsUsed, isUserPro } from '../db.ts';
+import {
+  db,
+  getMonthlySessionsUsed,
+  getSessionLimitForUser,
+  getTehranDateKey,
+} from '../db.ts';
 
 export const dashboardRouter = Router();
 
@@ -9,11 +13,11 @@ dashboardRouter.use(requireAuth);
 
 function calculateStreakDays(completedDates: string[]): number {
   if (completedDates.length === 0) return 0;
-  const uniqueDays = Array.from(new Set(completedDates.map((iso) => iso.slice(0, 10)))).sort(
-    (a, b) => (a > b ? -1 : 1)
-  );
-  const today = new Date().toISOString().slice(0, 10);
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const uniqueDays = Array.from(
+    new Set(completedDates.map((iso) => getTehranDateKey(new Date(iso))))
+  ).sort((a, b) => (a > b ? -1 : 1));
+  const today = getTehranDateKey(new Date());
+  const yesterday = getTehranDateKey(new Date(Date.now() - 24 * 60 * 60 * 1000));
   if (uniqueDays[0] !== today && uniqueDays[0] !== yesterday) {
     return 0;
   }
@@ -34,7 +38,8 @@ function calculateStreakDays(completedDates: string[]): number {
 
 dashboardRouter.get('/', (req: AuthedRequest, res) => {
   const userId = req.user!.id;
-  const pro = isUserPro(userId);
+  const limits = getSessionLimitForUser(userId);
+  const pro = limits.plan !== 'free';
   const sessions = db.listUserSessions(userId);
   const completed = sessions.filter((s) => s.status === 'completed' && s.overallBand !== null);
   const monthlySessionsUsed = getMonthlySessionsUsed(userId);
@@ -48,12 +53,20 @@ dashboardRouter.get('/', (req: AuthedRequest, res) => {
 
   const streakDays = calculateStreakDays(completed.map((s) => s.finishedAt || s.startedAt));
 
-  // Free plan restriction: history, trend chart, and detailed error analytics are Pro features.
   if (!pro) {
     res.json({
       isPro: false,
       historyLocked: true,
       firstCompletedSessionId: req.user!.firstCompletedSessionId ?? null,
+      activeSessions: sessions
+        .filter((s) => s.status === 'active')
+        .slice(0, 3)
+        .map((s) => ({
+          id: s.id,
+          part: s.part,
+          topicLabelFa: s.topicLabelFa,
+          startedAt: s.startedAt,
+        })),
       monthlySessionsUsed,
       monthlyFairUseLimit: null,
       summary: {
@@ -104,8 +117,17 @@ dashboardRouter.get('/', (req: AuthedRequest, res) => {
     isPro: true,
     historyLocked: false,
     firstCompletedSessionId: req.user!.firstCompletedSessionId ?? null,
+    activeSessions: sessions
+      .filter((s) => s.status === 'active')
+      .slice(0, 5)
+      .map((s) => ({
+        id: s.id,
+        part: s.part,
+        topicLabelFa: s.topicLabelFa,
+        startedAt: s.startedAt,
+      })),
     monthlySessionsUsed,
-    monthlyFairUseLimit: PRO_MONTHLY_FAIR_USE_LIMIT,
+    monthlyFairUseLimit: limits.monthlyLimit,
     summary: {
       streakDays,
       totalCompleted: completed.length,
@@ -124,6 +146,9 @@ dashboardRouter.get('/', (req: AuthedRequest, res) => {
       finishedAt: s.finishedAt,
       status: s.status,
       overallBand: s.overallBand,
+      audioAvailable: s.audioAvailable,
+      provisional: s.provisional,
+      reportTier: s.reportTier,
     })),
   });
 });
