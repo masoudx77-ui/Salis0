@@ -1,19 +1,43 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { PRICING_PLANS, type PaidPlanId } from '../../shared/constants.ts';
-import { checkoutSchema, verifyPaymentSchema } from '../../shared/schemas.ts';
+import {
+  checkoutSchema,
+  restorePurchasesSchema,
+  verifyPaymentSchema,
+} from '../../shared/schemas.ts';
 import { requireAuth, type AuthedRequest } from '../auth.ts';
 import { config } from '../config.ts';
 import { db, toPublicUser } from '../db.ts';
 import { AdminManualAdapter } from '../lib/payments/adminManualAdapter.ts';
 import { BazaarIabAdapter } from '../lib/payments/bazaarIabAdapter.ts';
+import { MyketIabAdapter } from '../lib/payments/myketIabAdapter.ts';
 import { ZarinPalAdapter } from '../lib/payments/zarinpalAdapter.ts';
 
 export const billingRouter = Router();
 
 const zarinpalAdapter = new ZarinPalAdapter();
 const bazaarAdapter = new BazaarIabAdapter();
+const myketAdapter = new MyketIabAdapter();
 const adminManualAdapter = new AdminManualAdapter();
+
+function createDeveloperPayload(userId: string, sku: string): string {
+  const sig = crypto
+    .createHmac('sha256', config.jwtSecret)
+    .update(`${userId}:${sku}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `spexa:${userId}:${sig}`;
+}
+
+function getStoreAdapter(provider: 'bazaar_iab' | 'myket_iab') {
+  return provider === 'myket_iab' ? myketAdapter : bazaarAdapter;
+}
+
+function getStorePrefix(provider: 'bazaar_iab' | 'myket_iab'): string {
+  return provider === 'myket_iab' ? 'MK' : 'BZ';
+}
 
 billingRouter.use(requireAuth);
 
@@ -31,7 +55,11 @@ billingRouter.post('/checkout', async (req: AuthedRequest, res) => {
   }
 
   const provider =
-    parsed.data.provider === 'bazaar_iab' ? bazaarAdapter : zarinpalAdapter;
+    parsed.data.provider === 'myket_iab'
+      ? myketAdapter
+      : parsed.data.provider === 'bazaar_iab'
+        ? bazaarAdapter
+        : zarinpalAdapter;
 
   const baseUrl = config.appUrl || `${req.protocol}://${req.get('host')}`;
 
@@ -45,13 +73,18 @@ billingRouter.post('/checkout', async (req: AuthedRequest, res) => {
       callbackUrl: `${baseUrl}/pricing`,
     });
 
-    if (result.mode === 'bazaar_iab_stub') {
+    if (result.mode === 'bazaar_iab_stub' || result.mode === 'myket_iab_stub') {
+      const storeProvider = provider.id === 'myket_iab' ? 'myket_iab' : 'bazaar_iab';
       res.json({
-        provider: provider.id,
+        provider: storeProvider,
         mode: result.mode,
+        configured: getStoreAdapter(storeProvider).isConfigured,
         authority: result.authority,
         sku: plan.sku,
-        paymentUrl: result.paymentUrl,
+        plan: plan.id,
+        consumable: Boolean(plan.consumable),
+        developerPayload: createDeveloperPayload(req.user!.id, plan.sku),
+        paymentUrl: '',
         messageFa: result.messageFa,
       });
       return;
@@ -92,12 +125,12 @@ billingRouter.post('/verify', async (req: AuthedRequest, res) => {
     return;
   }
 
-  // Bazaar IAB server-side verification path
-  if (parsed.data.provider === 'bazaar_iab') {
-    const productId = parsed.data.productId;
-    const plan = PRICING_PLANS.find((p) => p.id === productId);
+  // Android Store In-App Billing verification path (Cafe Bazaar & Myket)
+  if (parsed.data.provider === 'bazaar_iab' || parsed.data.provider === 'myket_iab') {
+    const storeProvider = parsed.data.provider;
+    const plan = PRICING_PLANS.find((p) => p.id === parsed.data.productId);
     if (!plan || plan.id === 'free') {
-      res.status(400).json({ error: 'شناسه محصول کافه‌بازار معتبر نیست.' });
+      res.status(400).json({ error: 'شناسه محصول فروشگاه معتبر نیست.' });
       return;
     }
 
@@ -110,6 +143,8 @@ billingRouter.post('/verify', async (req: AuthedRequest, res) => {
       res.json({
         verified: true,
         alreadyFulfilled: true,
+        shouldConsume: Boolean(plan.consumable),
+        sku: plan.sku,
         refId: existing.refId,
         messageFa: 'این خرید قبلاً تایید و اشتراک فعال شده است.',
         user: toPublicUser(req.user!),
@@ -117,16 +152,19 @@ billingRouter.post('/verify', async (req: AuthedRequest, res) => {
       return;
     }
 
-    const verify = await bazaarAdapter.verifyPayment({
+    const adapter = getStoreAdapter(storeProvider);
+    const verify = await adapter.verifyPayment({
       authority: parsed.data.token,
       amountToman: plan.priceToman,
       status: parsed.data.status,
       productId: plan.sku,
+      expectedDeveloperPayload: createDeveloperPayload(req.user!.id, plan.sku),
     });
 
     if (!verify.verified) {
       res.status(400).json({
         verified: false,
+        shouldConsume: false,
         refId: null,
         messageFa: verify.messageFa,
         user: toPublicUser(req.user!),
@@ -136,15 +174,16 @@ billingRouter.post('/verify', async (req: AuthedRequest, res) => {
 
     db.createPendingPurchase({
       userId: req.user!.id,
-      provider: 'bazaar_iab',
+      provider: storeProvider,
       productId: plan.id as PaidPlanId,
       token: parsed.data.token,
       amountToman: plan.priceToman,
     });
 
+    const prefix = getStorePrefix(storeProvider);
     db.fulfillPurchaseIdempotent({
       token: parsed.data.token,
-      refId: verify.refId || `BZ-${Date.now()}`,
+      refId: verify.refId || `${prefix}-${Date.now()}`,
       durationDays: plan.durationDays,
     });
 
@@ -152,6 +191,8 @@ billingRouter.post('/verify', async (req: AuthedRequest, res) => {
     res.json({
       verified: true,
       alreadyFulfilled: false,
+      shouldConsume: Boolean(plan.consumable),
+      sku: plan.sku,
       refId: verify.refId,
       messageFa: verify.messageFa,
       user: toPublicUser(freshUser),
@@ -211,15 +252,78 @@ billingRouter.post('/verify', async (req: AuthedRequest, res) => {
   });
 });
 
-billingRouter.post('/restore', (req: AuthedRequest, res) => {
+billingRouter.post('/restore', async (req: AuthedRequest, res) => {
+  const parsed = restorePurchasesSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'اطلاعات بازیابی خرید معتبر نیست.' });
+    return;
+  }
+
+  let newlyVerifiedCount = 0;
+  const consumeTargets: Array<{ sku: string; token: string }> = [];
+
+  // When an Android store APK sends owned purchases from Bazaar/Myket, verify each server-side
+  if (parsed.data.provider && parsed.data.purchases?.length) {
+    const storeProvider = parsed.data.provider;
+    const adapter = getStoreAdapter(storeProvider);
+    const prefix = getStorePrefix(storeProvider);
+
+    for (const item of parsed.data.purchases) {
+      const plan = PRICING_PLANS.find((p) => p.sku === item.sku && p.id !== 'free');
+      if (!plan) continue;
+
+      const existing = db.findPurchaseByToken(item.token);
+      if (existing) {
+        if (existing.userId === req.user!.id && existing.status === 'verified' && plan.consumable) {
+          consumeTargets.push({ sku: plan.sku, token: item.token });
+        }
+        continue;
+      }
+
+      const verify = await adapter.verifyPayment({
+        authority: item.token,
+        amountToman: plan.priceToman,
+        status: 'OK',
+        productId: plan.sku,
+        expectedDeveloperPayload: createDeveloperPayload(req.user!.id, plan.sku),
+      });
+
+      if (!verify.verified) continue;
+
+      db.createPendingPurchase({
+        userId: req.user!.id,
+        provider: storeProvider,
+        productId: plan.id as PaidPlanId,
+        token: item.token,
+        amountToman: plan.priceToman,
+      });
+
+      db.fulfillPurchaseIdempotent({
+        token: item.token,
+        refId: verify.refId || `${prefix}-${Date.now()}`,
+        durationDays: plan.durationDays,
+      });
+      newlyVerifiedCount += 1;
+      if (plan.consumable) {
+        consumeTargets.push({ sku: plan.sku, token: item.token });
+      }
+    }
+  }
+
   const purchases = db.listUserPurchases(req.user!.id).filter((p) => p.status === 'verified');
+  const freshUser = db.findUserById(req.user!.id)!;
+
   res.json({
     purchases,
+    newlyVerifiedCount,
+    consumeTargets,
     messageFa:
-      purchases.length > 0
-        ? 'خریدهای تاییدشده حساب شما بازیابی و همگام‌سازی شدند.'
-        : 'خرید فعالی برای بازیابی یافت نشد.',
-    user: toPublicUser(req.user!),
+      newlyVerifiedCount > 0
+        ? `${newlyVerifiedCount} خرید تاییدنشده بازیابی و روی حساب شما فعال شد.`
+        : purchases.length > 0
+          ? 'خریدهای تاییدشده حساب شما بازیابی و همگام‌سازی شدند.'
+          : 'خرید فعالی برای بازیابی یافت نشد.',
+    user: toPublicUser(freshUser),
   });
 });
 

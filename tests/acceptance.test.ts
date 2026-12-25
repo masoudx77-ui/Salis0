@@ -271,4 +271,175 @@ describe('Spexa v2 acceptance tests', () => {
     assert.equal(db.findUserById(user.id), null);
     assert.equal(db.listUserSessions(user.id).length, 0);
   });
+
+  it('7. verifies Myket purchases server-side, checks purchaseState and developerPayload, and rejects cancelled/unconfigured calls', async () => {
+    const { config } = await import('../server/config.ts');
+    const { MyketIabAdapter } = await import('../server/lib/payments/myketIabAdapter.ts');
+    const adapter = new MyketIabAdapter();
+
+    const prevPkg = config.myketPackageName;
+    const prevToken = config.myketAccessToken;
+    const prevFetch = globalThis.fetch;
+
+    try {
+      // Unconfigured adapter fails closed
+      config.myketPackageName = '';
+      config.myketAccessToken = '';
+      const unconf = await adapter.verifyPayment({
+        authority: 'mk-tok-1',
+        amountToman: 290000,
+        status: 'OK',
+        productId: 'spexa_pro_monthly',
+      });
+      assert.equal(unconf.verified, false);
+
+      // Cancelled status rejected without calling network
+      config.myketPackageName = 'ir.spexa.app';
+      config.myketAccessToken = 'test-myket-secret';
+      const cancelled = await adapter.verifyPayment({
+        authority: 'mk-tok-2',
+        amountToman: 290000,
+        status: 'NOK',
+        productId: 'spexa_pro_monthly',
+      });
+      assert.equal(cancelled.verified, false);
+
+      // Mock valid Myket REST API response
+      let capturedUrl = '';
+      let capturedHeader = '';
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        capturedUrl = String(url);
+        capturedHeader = new Headers(init?.headers).get('X-Access-Token') || '';
+        return new Response(
+          JSON.stringify({
+            purchaseState: 0,
+            consumptionState: 0,
+            developerPayload: 'spexa:u1:sig123',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const okRes = await adapter.verifyPayment({
+        authority: 'mk-tok-valid-12345',
+        amountToman: 290000,
+        status: 'OK',
+        productId: 'spexa_pro_monthly',
+        expectedDeveloperPayload: 'spexa:u1:sig123',
+      });
+      assert.equal(okRes.verified, true);
+      assert.ok(capturedUrl.includes('developer.myket.ir'));
+      assert.ok(capturedUrl.includes('spexa_pro_monthly'));
+      assert.equal(capturedHeader, 'test-myket-secret');
+
+      // Mismatched developerPayload must be rejected
+      const mismatchRes = await adapter.verifyPayment({
+        authority: 'mk-tok-valid-12345',
+        amountToman: 290000,
+        status: 'OK',
+        productId: 'spexa_pro_monthly',
+        expectedDeveloperPayload: 'spexa:other-user:sig999',
+      });
+      assert.equal(mismatchRes.verified, false);
+
+      // purchaseState === 1 (cancelled/failed) must be rejected
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ purchaseState: 1 }), { status: 200 })) as typeof fetch;
+      const failedState = await adapter.verifyPayment({
+        authority: 'mk-tok-refunded',
+        amountToman: 290000,
+        status: 'OK',
+        productId: 'spexa_pro_monthly',
+      });
+      assert.equal(failedState.verified, false);
+    } finally {
+      config.myketPackageName = prevPkg;
+      config.myketAccessToken = prevToken;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('8. verifies Cafe Bazaar purchases via OAuth2 refresh_token exchange and rejects refunded items', async () => {
+    const { config } = await import('../server/config.ts');
+    const { BazaarIabAdapter, resetBazaarTokenCache } = await import(
+      '../server/lib/payments/bazaarIabAdapter.ts'
+    );
+    const adapter = new BazaarIabAdapter();
+
+    const prevPkg = config.bazaarPackageName;
+    const prevClient = config.bazaarClientId;
+    const prevSecret = config.bazaarClientSecret;
+    const prevRefresh = config.bazaarRefreshToken;
+    const prevFetch = globalThis.fetch;
+
+    try {
+      resetBazaarTokenCache();
+      config.bazaarPackageName = 'ir.spexa.app';
+      config.bazaarClientId = 'cid';
+      config.bazaarClientSecret = 'csecret';
+      config.bazaarRefreshToken = 'rtok';
+
+      let tokenCalls = 0;
+      let validateAuth = '';
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes('/devapi/v2/auth/token/')) {
+          tokenCalls += 1;
+          return new Response(
+            JSON.stringify({ access_token: 'bz-access-999', expires_in: 3600 }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        validateAuth = new Headers(init?.headers).get('Authorization') || '';
+        return new Response(
+          JSON.stringify({
+            purchaseState: 0,
+            consumptionState: 1,
+            developerPayload: 'spexa:u2:abc',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const first = await adapter.verifyPayment({
+        authority: 'bz-tok-123456',
+        amountToman: 149000,
+        status: 'OK',
+        productId: 'spexa_exam_sprint_14d',
+        expectedDeveloperPayload: 'spexa:u2:abc',
+      });
+      assert.equal(first.verified, true);
+      assert.equal(tokenCalls, 1);
+      assert.equal(validateAuth, 'Bearer bz-access-999');
+
+      // Second verification reuses cached access token
+      const second = await adapter.verifyPayment({
+        authority: 'bz-tok-654321',
+        amountToman: 149000,
+        status: 'OK',
+        productId: 'spexa_exam_sprint_14d',
+        expectedDeveloperPayload: 'spexa:u2:abc',
+      });
+      assert.equal(second.verified, true);
+      assert.equal(tokenCalls, 1);
+
+      // Refunded purchaseState === 1 must be rejected
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ purchaseState: 1 }), { status: 200 })) as typeof fetch;
+      const refunded = await adapter.verifyPayment({
+        authority: 'bz-tok-ref',
+        amountToman: 149000,
+        status: 'OK',
+        productId: 'spexa_exam_sprint_14d',
+      });
+      assert.equal(refunded.verified, false);
+    } finally {
+      resetBazaarTokenCache();
+      config.bazaarPackageName = prevPkg;
+      config.bazaarClientId = prevClient;
+      config.bazaarClientSecret = prevSecret;
+      config.bazaarRefreshToken = prevRefresh;
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

@@ -4,6 +4,12 @@ import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { ApiError, apiRequest } from '../lib/api';
 import { formatBand, formatPersianDate, toPersianDigits } from '../lib/persian';
+import { STORE_PROVIDER } from '../lib/channel';
+import {
+  consumeStorePurchase,
+  getOwnedStorePurchases,
+  isNativeBillingReady,
+} from '../lib/storeBilling';
 
 interface SettingsPageProps {
   onNavigate: (path: string) => void;
@@ -50,9 +56,33 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   const handleRestorePurchases = async () => {
     setRestoring(true);
     try {
-      const res = await apiRequest<{ messageFa: string }>('/api/billing/restore', {
+      const payload: {
+        provider?: 'bazaar_iab' | 'myket_iab';
+        purchases?: Array<{ token: string; sku: string; developerPayload?: string }>;
+      } = {};
+      if (STORE_PROVIDER && isNativeBillingReady()) {
+        const owned = await getOwnedStorePurchases(STORE_PROVIDER);
+        if (owned.length > 0) {
+          payload.provider = STORE_PROVIDER;
+          payload.purchases = owned;
+        }
+      }
+      const res = await apiRequest<{
+        messageFa: string;
+        consumeTargets?: Array<{ sku: string; token: string }>;
+      }>('/api/billing/restore', {
         method: 'POST',
+        body: JSON.stringify(payload),
       });
+      if (STORE_PROVIDER && isNativeBillingReady() && res.consumeTargets?.length) {
+        for (const target of res.consumeTargets) {
+          await consumeStorePurchase({
+            provider: STORE_PROVIDER,
+            sku: target.sku,
+            purchaseToken: target.token,
+          });
+        }
+      }
       await refreshUser();
       showToast(res.messageFa, 'info');
     } catch (err) {

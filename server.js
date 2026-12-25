@@ -1,8 +1,8 @@
 // server.ts
 import cookieParser from "cookie-parser";
 import express from "express";
-import fs5 from "fs";
-import path5 from "path";
+import fs4 from "fs";
+import path4 from "path";
 import { createServer as createViteServer } from "vite";
 
 // server/auth.ts
@@ -14,28 +14,39 @@ import crypto from "crypto";
 import dotenv from "dotenv";
 dotenv.config();
 var runtimeJwtSecret = process.env.JWT_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
+var nodeEnv = process.env.NODE_ENV || "development";
 var rawStt = process.env.STT_PROVIDER?.trim() || "gemini_audio";
 var normalizedStt = rawStt === "groq" || rawStt === "groq_whisper" ? "groq_whisper" : "gemini_audio";
+var zarinpalSandbox = nodeEnv === "production" ? process.env.ZARINPAL_SANDBOX === "true" : process.env.ZARINPAL_SANDBOX !== "false";
 var config = {
   port: Number(process.env.PORT || 3e3),
-  nodeEnv: process.env.NODE_ENV || "development",
+  nodeEnv,
   appUrl: process.env.APP_URL?.trim() || "",
   jwtSecret: runtimeJwtSecret,
   cookieName: "spexa_session",
-  // AI provider selection (cloud-only; no whisper.cpp / on-device STT)
+  dataDir: process.env.DATA_DIR?.trim() || "",
+  // AI provider selection (cloud-only; no whisper.cpp / on-device STT, no ffmpeg required)
   geminiApiKey: process.env.GEMINI_API_KEY?.trim() || "",
   sttProvider: normalizedStt,
   geminiChatModel: process.env.GEMINI_CHAT_MODEL?.trim() || "gemini-helium",
   geminiEvalModel: process.env.GEMINI_EVAL_MODEL?.trim() || "gemini-helium",
   geminiTranscribeModel: process.env.GEMINI_TRANSCRIBE_MODEL?.trim() || "gemini-3.5-transcribe",
+  geminiTtsModel: process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-lite-tts",
   // Optional cloud fallback STT adapter (transcript-only -> provisional=true)
   groqApiKey: process.env.GROQ_API_KEY?.trim() || "",
   groqWhisperModel: process.env.GROQ_WHISPER_MODEL?.trim() || "whisper-large-v3-turbo",
-  // Payment config
+  // Payment config (all secrets stay strictly server-side)
   zarinpalMerchantId: process.env.ZARINPAL_MERCHANT_ID?.trim() || "00000000-0000-0000-0000-000000000000",
-  zarinpalSandbox: process.env.ZARINPAL_SANDBOX !== "false",
+  zarinpalSandbox,
+  // Cafe Bazaar Developer API v2 (OAuth2 refresh token flow)
   bazaarPackageName: process.env.BAZAAR_PACKAGE_NAME?.trim() || "",
-  bazaarApiKey: process.env.BAZAAR_API_KEY?.trim() || ""
+  bazaarClientId: process.env.BAZAAR_CLIENT_ID?.trim() || "",
+  bazaarClientSecret: process.env.BAZAAR_CLIENT_SECRET?.trim() || "",
+  bazaarRefreshToken: process.env.BAZAAR_REFRESH_TOKEN?.trim() || "",
+  bazaarAccessToken: process.env.BAZAAR_ACCESS_TOKEN?.trim() || "",
+  // Myket Developer In-App Billing REST API
+  myketPackageName: process.env.MYKET_PACKAGE_NAME?.trim() || "",
+  myketAccessToken: process.env.MYKET_ACCESS_TOKEN?.trim() || ""
 };
 
 // server/db.ts
@@ -46,8 +57,8 @@ import path from "path";
 // shared/constants.ts
 var FREE_WEEKLY_SESSION_LIMIT = 3;
 var PRO_MONTHLY_FAIR_USE_LIMIT = 80;
+var EXAM_SPRINT_SESSION_LIMIT = 40;
 var MAX_AUDIO_SIZE_BYTES = 10 * 1024 * 1024;
-var MAX_AUDIO_DURATION_SECONDS = 150;
 var DAILY_AI_CALL_LIMIT_FREE = 25;
 var DAILY_AI_CALL_LIMIT_PRO = 200;
 var ALLOWED_AUDIO_MIME_TYPES = [
@@ -94,7 +105,7 @@ var PRICING_PLANS = [
       "\u062F\u0633\u062A\u0631\u0633\u06CC \u06A9\u0627\u0645\u0644 \u0628\u0647 \u0628\u062E\u0634\u200C\u0647\u0627\u06CC \u06F1\u060C \u06F2 \u0648 \u06F3",
       "\u06AF\u0632\u0627\u0631\u0634 \u06A9\u0627\u0645\u0644 \u06F4 \u0645\u0639\u06CC\u0627\u0631 \u0634\u0627\u0645\u0644 \u062A\u0644\u0641\u0638 \u0627\u0632 \u0631\u0648\u06CC \u0635\u062F\u0627",
       "\u062A\u0627\u0631\u06CC\u062E\u0686\u0647 \u062E\u0637\u0627\u0647\u0627\u060C \u0646\u0645\u0648\u062F\u0627\u0631 \u0631\u0648\u0646\u062F \u0648 \u0628\u0631\u0646\u0627\u0645\u0647 \u0631\u0648\u0632\u0627\u0646\u0647",
-      "\u0633\u0642\u0641 \u0645\u0635\u0631\u0641 \u0645\u0646\u0635\u0641\u0627\u0646\u0647 \u062A\u0627 \u06F8\u06F0 \u062C\u0644\u0633\u0647 \u062F\u0631 \u0645\u0627\u0647"
+      "\u0633\u0642\u0641 \u0645\u0635\u0631\u0641 \u0645\u0646\u0635\u0641\u0627\u0646\u0647 \u062A\u0627 \u06F4\u06F0 \u062C\u0644\u0633\u0647 \u062F\u0631 \u06F1\u06F4 \u0631\u0648\u0632"
     ]
   },
   {
@@ -133,8 +144,10 @@ var PRICING_PLANS = [
 ];
 
 // server/db.ts
-var DATA_DIR = path.resolve(process.cwd(), "data");
-var DB_FILE = path.join(DATA_DIR, "spexa-store.json");
+function getPaths() {
+  const dataDir = path.resolve(process.env.DATA_DIR?.trim() || config.dataDir || path.join(process.cwd(), "data"));
+  return { dataDir, dbFile: path.join(dataDir, "spexa-store.json") };
+}
 function emptyDb() {
   return {
     users: [],
@@ -143,13 +156,15 @@ function emptyDb() {
     practicePlans: [],
     subscriptions: [],
     purchases: [],
-    usageCounters: []
+    usageCounters: [],
+    passwordResets: []
   };
 }
 var cache = null;
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+var loadedDbFile = "";
+function ensureDir(dir) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 function normalizeLegacyPlan(plan) {
@@ -161,15 +176,17 @@ function normalizeLegacyPlan(plan) {
   return "free";
 }
 function loadDb() {
-  if (cache) return cache;
-  ensureDir();
-  if (!fs.existsSync(DB_FILE)) {
+  const { dataDir, dbFile } = getPaths();
+  if (cache && loadedDbFile === dbFile) return cache;
+  ensureDir(dataDir);
+  loadedDbFile = dbFile;
+  if (!fs.existsSync(dbFile)) {
     cache = emptyDb();
     saveDb();
     return cache;
   }
   try {
-    const raw = fs.readFileSync(DB_FILE, "utf-8");
+    const raw = fs.readFileSync(dbFile, "utf-8");
     const parsed = JSON.parse(raw);
     const users = (Array.isArray(parsed.users) ? parsed.users : []).map((u) => ({
       ...u,
@@ -185,6 +202,8 @@ function loadDb() {
     );
     const sessions = (Array.isArray(parsed.sessions) ? parsed.sessions : []).map((s) => ({
       ...s,
+      cueCard: s.cueCard ?? null,
+      quotaCharged: typeof s.quotaCharged === "boolean" ? s.quotaCharged : s.status === "completed" || s.turns?.some((t) => Boolean(t.userTranscript)),
       audioAvailable: Boolean(s.audioAvailable),
       provisional: Boolean(s.provisional),
       confidence: s.confidence ?? null,
@@ -203,7 +222,8 @@ function loadDb() {
           monthStart: c.monthStart || c.weekStart?.slice(0, 7) + "-01",
           sessionsMonthUsed: typeof c.sessionsMonthUsed === "number" ? c.sessionsMonthUsed : c.sessionsUsed || 0
         })
-      )
+      ),
+      passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : []
     };
   } catch {
     cache = emptyDb();
@@ -212,23 +232,37 @@ function loadDb() {
 }
 function saveDb() {
   if (!cache) return;
-  ensureDir();
-  const tmpFile = `${DB_FILE}.tmp`;
+  const { dataDir, dbFile } = getPaths();
+  ensureDir(dataDir);
+  const tmpFile = `${dbFile}.${process.pid}.${crypto2.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(cache, null, 2), "utf-8");
-  fs.renameSync(tmpFile, DB_FILE);
+  fs.renameSync(tmpFile, dbFile);
+}
+function getTehranDateKey(date = /* @__PURE__ */ new Date()) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Tehran",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(date);
+  } catch {
+    return new Date(date.getTime() + 3.5 * 60 * 60 * 1e3).toISOString().slice(0, 10);
+  }
 }
 function getIsoWeekStart(date = /* @__PURE__ */ new Date()) {
-  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const key = getTehranDateKey(date);
+  const d = /* @__PURE__ */ new Date(`${key}T00:00:00Z`);
   const day = d.getUTCDay();
   const diff = (day + 1) % 7;
   d.setUTCDate(d.getUTCDate() - diff);
   return d.toISOString().slice(0, 10);
 }
 function getMonthStart(date = /* @__PURE__ */ new Date()) {
-  return `${date.toISOString().slice(0, 7)}-01`;
+  return `${getTehranDateKey(date).slice(0, 7)}-01`;
 }
 function getTodayKey(date = /* @__PURE__ */ new Date()) {
-  return date.toISOString().slice(0, 10);
+  return getTehranDateKey(date);
 }
 function getActiveSubscription(userId) {
   const store = loadDb();
@@ -248,6 +282,16 @@ function getActiveSubscription(userId) {
 function isUserPro(userId) {
   const sub = getActiveSubscription(userId);
   return Boolean(sub && sub.plan !== "free");
+}
+function getSessionLimitForUser(userId) {
+  const sub = getActiveSubscription(userId);
+  if (!sub || sub.plan === "free") {
+    return { weeklyLimit: FREE_WEEKLY_SESSION_LIMIT, monthlyLimit: null, plan: "free" };
+  }
+  if (sub.plan === "exam_sprint") {
+    return { weeklyLimit: null, monthlyLimit: EXAM_SPRINT_SESSION_LIMIT, plan: sub.plan };
+  }
+  return { weeklyLimit: null, monthlyLimit: PRO_MONTHLY_FAIR_USE_LIMIT, plan: sub.plan };
 }
 function getUsageCounter(userId) {
   const store = loadDb();
@@ -292,8 +336,7 @@ function getMonthlySessionsUsed(userId) {
 function toPublicUser(user) {
   const activeSub = getActiveSubscription(user.id);
   const usage = getUsageCounter(user.id);
-  const activePlan = activeSub ? activeSub.plan : "free";
-  const pro = activePlan !== "free";
+  const limits = getSessionLimitForUser(user.id);
   return {
     id: user.id,
     email: user.email,
@@ -304,18 +347,27 @@ function toPublicUser(user) {
     selfLevel: user.selfLevel,
     onboardedAt: user.onboardedAt,
     createdAt: user.createdAt,
-    keepAudioHistory: Boolean(user.keepAudioHistory),
+    keepAudioHistory: false,
+    // Permanent audio storage disabled until Object Storage (R2/S3) is attached
     privacyNoticeAccepted: Boolean(user.privacyNoticeAccepted),
     firstCompletedSessionId: user.firstCompletedSessionId,
-    activePlan,
+    activePlan: limits.plan,
     subscriptionExpiresAt: activeSub?.expiresAt ?? null,
     weeklySessionsUsed: usage.sessionsUsed,
-    weeklySessionLimit: pro ? null : FREE_WEEKLY_SESSION_LIMIT,
+    weeklySessionLimit: limits.weeklyLimit,
     monthlySessionsUsed: getMonthlySessionsUsed(user.id),
-    monthlySessionLimit: pro ? PRO_MONTHLY_FAIR_USE_LIMIT : null
+    monthlySessionLimit: limits.monthlyLimit
   };
 }
+function hashResetToken(token) {
+  return crypto2.createHash("sha256").update(token).digest("hex");
+}
 var db = {
+  /** Reset in-memory cache (used by tests switching DATA_DIR). */
+  resetCacheForTests() {
+    cache = null;
+    loadedDbFile = "";
+  },
   findUserByEmail(email) {
     const normalized = email.trim().toLowerCase();
     return loadDb().users.find((u) => u.email === normalized) ?? null;
@@ -344,6 +396,59 @@ var db = {
     saveDb();
     return user;
   },
+  updateUserPassword(userId, passwordHash) {
+    const store = loadDb();
+    const user = store.users.find((u) => u.id === userId);
+    if (!user) return null;
+    user.passwordHash = passwordHash;
+    saveDb();
+    return user;
+  },
+  deleteUserAndData(userId) {
+    const store = loadDb();
+    const before = store.users.length;
+    store.users = store.users.filter((u) => u.id !== userId);
+    if (store.users.length === before) return false;
+    store.sessions = store.sessions.filter((s) => s.userId !== userId);
+    store.errorLogs = store.errorLogs.filter((e) => e.userId !== userId);
+    store.practicePlans = store.practicePlans.filter((p) => p.userId !== userId);
+    store.subscriptions = store.subscriptions.filter((s) => s.userId !== userId);
+    store.purchases = store.purchases.filter((p) => p.userId !== userId);
+    store.usageCounters = store.usageCounters.filter((c) => c.userId !== userId);
+    store.passwordResets = store.passwordResets.filter((r) => r.userId !== userId);
+    saveDb();
+    return true;
+  },
+  createPasswordResetToken(userId, ttlMinutes = 30) {
+    const store = loadDb();
+    const rawToken = crypto2.randomBytes(24).toString("hex");
+    const tokenHash = hashResetToken(rawToken);
+    const now = Date.now();
+    store.passwordResets = store.passwordResets.filter(
+      (r) => !r.usedAt && new Date(r.expiresAt).getTime() > now
+    );
+    store.passwordResets.push({
+      tokenHash,
+      userId,
+      expiresAt: new Date(now + ttlMinutes * 60 * 1e3).toISOString(),
+      usedAt: null,
+      createdAt: new Date(now).toISOString()
+    });
+    saveDb();
+    return rawToken;
+  },
+  consumePasswordResetToken(rawToken) {
+    const store = loadDb();
+    const tokenHash = hashResetToken(rawToken.trim());
+    const now = Date.now();
+    const record = store.passwordResets.find(
+      (r) => r.tokenHash === tokenHash && !r.usedAt && new Date(r.expiresAt).getTime() > now
+    );
+    if (!record) return null;
+    record.usedAt = new Date(now).toISOString();
+    saveDb();
+    return store.users.find((u) => u.id === record.userId) ?? null;
+  },
   updateUserOnboarding(userId, input) {
     const store = loadDb();
     const user = store.users.find((u) => u.id === userId);
@@ -359,9 +464,7 @@ var db = {
     const store = loadDb();
     const user = store.users.find((u) => u.id === userId);
     if (!user) return null;
-    if (typeof input.keepAudioHistory === "boolean") {
-      user.keepAudioHistory = input.keepAudioHistory;
-    }
+    user.keepAudioHistory = false;
     if (typeof input.privacyNoticeAccepted === "boolean") {
       user.privacyNoticeAccepted = input.privacyNoticeAccepted;
     }
@@ -391,6 +494,9 @@ var db = {
       part: input.part,
       scenarioId: input.scenarioId,
       topicLabelFa: input.topicLabelFa,
+      cueCard: input.cueCard ?? null,
+      quotaCharged: false,
+      // Charged only when the first real answer is submitted
       startedAt: now,
       finishedAt: null,
       overallBand: null,
@@ -420,6 +526,14 @@ var db = {
     saveDb();
     return session;
   },
+  markSessionQuotaCharged(sessionId) {
+    const store = loadDb();
+    const session = store.sessions.find((s) => s.id === sessionId);
+    if (!session || session.quotaCharged) return false;
+    session.quotaCharged = true;
+    saveDb();
+    return true;
+  },
   getSessionById(sessionId) {
     return loadDb().sessions.find((s) => s.id === sessionId) ?? null;
   },
@@ -434,8 +548,8 @@ var db = {
     if (latestTurn && !latestTurn.userTranscript) {
       latestTurn.userTranscript = input.userTranscript;
       latestTurn.hasAudio = input.hasAudio;
-      latestTurn.audioRetained = Boolean(input.audioRetained);
-      latestTurn.audioUrl = input.audioUrl ?? null;
+      latestTurn.audioRetained = false;
+      latestTurn.audioUrl = null;
       latestTurn.sttSource = input.sttSource;
     }
     if (input.nextExaminerQuestion) {
@@ -490,7 +604,7 @@ var db = {
         createdAt: session.finishedAt
       });
     }
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
+    const tomorrow = getTehranDateKey(new Date(Date.now() + 24 * 60 * 60 * 1e3));
     store.practicePlans.push({
       id: crypto2.randomUUID(),
       userId: session.userId,
@@ -664,6 +778,11 @@ function verifyCsrfOnMutation(req, res, next) {
     next();
     return;
   }
+  const hasSessionCookie = Boolean(req.cookies?.[config.cookieName]);
+  if (!hasSessionCookie) {
+    next();
+    return;
+  }
   if (req.headers["x-requested-with"] === "SpexaApp") {
     next();
     return;
@@ -679,10 +798,8 @@ function verifyCsrfOnMutation(req, res, next) {
       }
     } catch {
     }
-    res.status(403).json({ error: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0635\u0641\u062D\u0647 \u0631\u0627 \u062A\u0627\u0632\u0647 \u06A9\u0646\u06CC\u062F." });
-    return;
   }
-  next();
+  res.status(403).json({ error: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0635\u0641\u062D\u0647 \u0631\u0627 \u062A\u0627\u0632\u0647 \u06A9\u0646\u06CC\u062F." });
 }
 function attachUser(req, _res, next) {
   const token = extractToken(req);
@@ -789,22 +906,121 @@ var startSessionSchema = z.object({
   part: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   scenarioId: z.string().min(1),
   topicLabelFa: z.string().min(1),
-  firstQuestion: z.string().min(1)
+  firstQuestion: z.string().min(1),
+  cueCard: z.object({
+    id: z.string(),
+    topicEn: z.string(),
+    topicFa: z.string(),
+    prompt: z.string(),
+    bulletPoints: z.array(z.string()),
+    followUp: z.string()
+  }).optional().nullable()
+});
+var forgotPasswordSchema = z.object({
+  email: z.string().trim().email("\u0644\u0637\u0641\u0627\u064B \u06CC\u06A9 \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.").toLowerCase()
+});
+var resetPasswordSchema = z.object({
+  token: z.string().trim().min(10, "\u06A9\u062F \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A."),
+  newPassword: z.string().min(8, "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062C\u062F\u06CC\u062F \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F8 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F.").max(100, "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0637\u0648\u0644\u0627\u0646\u06CC \u0627\u0633\u062A.")
+});
+var deleteAccountSchema = z.object({
+  password: z.string().min(1, "\u0628\u0631\u0627\u06CC \u062D\u0630\u0641 \u062D\u0633\u0627\u0628\u060C \u0648\u0627\u0631\u062F \u06A9\u0631\u062F\u0646 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A.")
 });
 var checkoutSchema = z.object({
   plan: z.enum(["pro_monthly", "pro_yearly", "exam_sprint"]),
-  provider: z.enum(["zarinpal", "bazaar_iab"]).default("zarinpal")
+  provider: z.enum(["zarinpal", "bazaar_iab", "myket_iab"]).default("zarinpal")
 });
 var verifyPaymentSchema = z.object({
-  token: z.string().min(1),
-  provider: z.enum(["zarinpal", "bazaar_iab"]).default("zarinpal"),
+  token: z.string().trim().min(1).max(512),
+  provider: z.enum(["zarinpal", "bazaar_iab", "myket_iab"]).default("zarinpal"),
   status: z.enum(["OK", "NOK"]).default("OK"),
-  productId: z.enum(["pro_monthly", "pro_yearly", "exam_sprint"]).optional()
+  productId: z.enum(["pro_monthly", "pro_yearly", "exam_sprint"]).optional(),
+  developerPayload: z.string().trim().max(128).optional()
 });
+var restorePurchasesSchema = z.object({
+  provider: z.enum(["bazaar_iab", "myket_iab"]).optional(),
+  purchases: z.array(
+    z.object({
+      token: z.string().trim().min(1).max(512),
+      sku: z.string().trim().min(1).max(128),
+      developerPayload: z.string().trim().max(128).optional()
+    })
+  ).max(20).optional()
+});
+
+// server/middleware/rateLimit.ts
+var windowBuckets = /* @__PURE__ */ new Map();
+var WINDOW_MS = 60 * 1e3;
+var lastPruneAt = Date.now();
+function pruneBuckets(now) {
+  if (now - lastPruneAt < 5 * 60 * 1e3 && windowBuckets.size < 1e3) return;
+  lastPruneAt = now;
+  for (const [key, timestamps] of windowBuckets.entries()) {
+    const active = timestamps.filter((ts) => now - ts < WINDOW_MS);
+    if (active.length === 0) {
+      windowBuckets.delete(key);
+    } else {
+      windowBuckets.set(key, active);
+    }
+  }
+}
+function checkSlidingWindow(key, maxPerMinute) {
+  const now = Date.now();
+  pruneBuckets(now);
+  const prev = (windowBuckets.get(key) || []).filter((ts) => now - ts < WINDOW_MS);
+  if (prev.length >= maxPerMinute) {
+    return false;
+  }
+  prev.push(now);
+  windowBuckets.set(key, prev);
+  return true;
+}
+function rateLimitAuth(maxPerMinute = 15) {
+  return (req, res, next) => {
+    const ip = req.ip || "unknown";
+    const key = `auth:${req.path}:${ip}`;
+    if (!checkSlidingWindow(key, maxPerMinute)) {
+      res.status(429).json({
+        error: "\u062A\u0639\u062F\u0627\u062F \u062A\u0644\u0627\u0634\u200C\u0647\u0627\u06CC \u0634\u0645\u0627 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u06CC\u06A9 \u062F\u0642\u06CC\u0642\u0647 \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F \u0648 \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646\u06CC\u062F."
+      });
+      return;
+    }
+    next();
+  };
+}
+function rateLimitAi(maxPerMinute = 18) {
+  return (req, res, next) => {
+    const key = `ai:${req.user?.id || req.ip || "anonymous"}`;
+    if (!checkSlidingWindow(key, maxPerMinute)) {
+      res.status(429).json({
+        error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u0634\u0645\u0627 \u062F\u0631 \u06CC\u06A9 \u062F\u0642\u06CC\u0642\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u06A9\u0645\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F."
+      });
+      return;
+    }
+    if (req.user) {
+      const sub = getActiveSubscription(req.user.id);
+      const limit = sub ? DAILY_AI_CALL_LIMIT_PRO : DAILY_AI_CALL_LIMIT_FREE;
+      const usage = getUsageCounter(req.user.id);
+      if (usage.dailyCalls >= limit) {
+        res.status(429).json({
+          error: "\u0633\u0642\u0641 \u0631\u0648\u0632\u0627\u0646\u0647 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u0634\u0645\u0627 \u062A\u0645\u0627\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A. \u0641\u0631\u062F\u0627 \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646\u06CC\u062F \u06CC\u0627 \u0637\u0631\u062D \u062E\u0648\u062F \u0631\u0627 \u0627\u0631\u062A\u0642\u0627 \u062F\u0647\u06CC\u062F."
+        });
+        return;
+      }
+      const userId = req.user.id;
+      res.on("finish", () => {
+        if (res.statusCode !== 400 && res.statusCode !== 401 && res.statusCode !== 403 && res.statusCode !== 404 && res.statusCode !== 413 && res.statusCode !== 429) {
+          db.incrementDailyCalls(userId);
+        }
+      });
+    }
+    next();
+  };
+}
 
 // server/routes/auth.ts
 var authRouter = Router();
-authRouter.post("/signup", async (req, res) => {
+authRouter.post("/signup", rateLimitAuth(10), async (req, res) => {
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0]?.message || "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.";
@@ -826,7 +1042,7 @@ authRouter.post("/signup", async (req, res) => {
   setAuthCookie(res, token);
   res.status(201).json({ user: toPublicUser(user), token });
 });
-authRouter.post("/login", async (req, res) => {
+authRouter.post("/login", rateLimitAuth(12), async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0]?.message || "\u0627\u06CC\u0645\u06CC\u0644 \u06CC\u0627 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.";
@@ -850,6 +1066,44 @@ authRouter.post("/login", async (req, res) => {
 authRouter.post("/logout", (_req, res) => {
   clearAuthCookie(res);
   res.json({ ok: true });
+});
+authRouter.post("/forgot-password", rateLimitAuth(6), (req, res) => {
+  const parsed = forgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "\u0644\u0637\u0641\u0627\u064B \u06CC\u06A9 \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F." });
+    return;
+  }
+  const user = db.findUserByEmail(parsed.data.email);
+  const baseResponse = {
+    ok: true,
+    messageFa: "\u0627\u06AF\u0631 \u0627\u06CC\u0646 \u0627\u06CC\u0645\u06CC\u0644 \u062F\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u062B\u0628\u062A \u0634\u062F\u0647 \u0628\u0627\u0634\u062F\u060C \u06A9\u062F \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0622\u0645\u0627\u062F\u0647 \u0634\u062F\u0647 \u0627\u0633\u062A."
+  };
+  if (user) {
+    const resetToken = db.createPasswordResetToken(user.id, 30);
+    if (config.nodeEnv !== "production") {
+      baseResponse.devResetToken = resetToken;
+    }
+  }
+  res.json(baseResponse);
+});
+authRouter.post("/reset-password", rateLimitAuth(8), async (req, res) => {
+  const parsed = resetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.";
+    res.status(400).json({ error: firstIssue });
+    return;
+  }
+  const user = db.consumePasswordResetToken(parsed.data.token);
+  if (!user) {
+    res.status(400).json({ error: "\u06A9\u062F \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A." });
+    return;
+  }
+  const passwordHash = await hashPassword(parsed.data.newPassword);
+  db.updateUserPassword(user.id, passwordHash);
+  res.json({
+    ok: true,
+    messageFa: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0634\u0645\u0627 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u063A\u06CC\u06CC\u0631 \u06A9\u0631\u062F. \u0627\u06A9\u0646\u0648\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0648\u0627\u0631\u062F \u0634\u0648\u06CC\u062F."
+  });
 });
 authRouter.get("/me", (req, res) => {
   if (!req.user) {
@@ -888,6 +1142,24 @@ authRouter.post("/settings", requireAuth, (req, res) => {
     return;
   }
   res.json({ user: toPublicUser(updated) });
+});
+authRouter.delete("/account", requireAuth, rateLimitAuth(6), async (req, res) => {
+  const parsed = deleteAccountSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "\u0628\u0631\u0627\u06CC \u062D\u0630\u0641 \u062D\u0633\u0627\u0628\u060C \u0648\u0627\u0631\u062F \u06A9\u0631\u062F\u0646 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A." });
+    return;
+  }
+  const valid = await verifyPassword(parsed.data.password, req.user.passwordHash);
+  if (!valid) {
+    res.status(401).json({ error: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0627\u0634\u062A\u0628\u0627\u0647 \u0627\u0633\u062A." });
+    return;
+  }
+  db.deleteUserAndData(req.user.id);
+  clearAuthCookie(res);
+  res.json({
+    ok: true,
+    messageFa: "\u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0648 \u062A\u0645\u0627\u0645 \u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0645\u0631\u062A\u0628\u0637 \u0628\u0627 \u0622\u0646 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062D\u0630\u0641 \u0634\u062F\u0646\u062F."
+  });
 });
 
 // server/routes/seeds.ts
@@ -1008,7 +1280,7 @@ function maskSessionForViewer(session, isPro) {
 var sessionsRouter = Router3();
 sessionsRouter.use(requireAuth);
 sessionsRouter.get("/", (req, res) => {
-  const isPro = Boolean(getActiveSubscription(req.user.id));
+  const isPro = getSessionLimitForUser(req.user.id).plan !== "free";
   const sessions = db.listUserSessions(req.user.id).map((s) => maskSessionForViewer(s, isPro));
   res.json({ sessions });
 });
@@ -1018,7 +1290,7 @@ sessionsRouter.get("/:id", (req, res) => {
     res.status(404).json({ error: "\u062C\u0644\u0633\u0647 \u062A\u0645\u0631\u06CC\u0646 \u0645\u0648\u0631\u062F \u0646\u0638\u0631 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
     return;
   }
-  const isPro = Boolean(getActiveSubscription(req.user.id));
+  const isPro = getSessionLimitForUser(req.user.id).plan !== "free";
   res.json({ session: maskSessionForViewer(session, isPro) });
 });
 sessionsRouter.post("/", (req, res) => {
@@ -1027,8 +1299,8 @@ sessionsRouter.post("/", (req, res) => {
     res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0634\u0631\u0648\u0639 \u062C\u0644\u0633\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
     return;
   }
-  const activeSub = getActiveSubscription(req.user.id);
-  const isPro = Boolean(activeSub);
+  const limits = getSessionLimitForUser(req.user.id);
+  const isPro = limits.plan !== "free";
   if (!isPro && parsed.data.part !== 1) {
     res.status(403).json({
       error: "\u062F\u0633\u062A\u0631\u0633\u06CC \u0628\u0647 \u0628\u062E\u0634\u200C\u0647\u0627\u06CC \u06F2 \u0648 \u06F3 \u0648\u06CC\u0698\u0647 \u0627\u0634\u062A\u0631\u0627\u06A9 \u062D\u0631\u0641\u0647\u200C\u0627\u06CC \u0627\u0633\u062A. \u0628\u0627 \u0637\u0631\u062D \u0631\u0627\u06CC\u06AF\u0627\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0628\u062E\u0634 \u06F1 \u0631\u0627 \u062A\u0645\u0631\u06CC\u0646 \u06A9\u0646\u06CC\u062F.",
@@ -1047,9 +1319,11 @@ sessionsRouter.post("/", (req, res) => {
     }
   } else {
     const monthlyUsed = getMonthlySessionsUsed(req.user.id);
-    if (monthlyUsed >= PRO_MONTHLY_FAIR_USE_LIMIT) {
+    const cap = limits.monthlyLimit ?? PRO_MONTHLY_FAIR_USE_LIMIT;
+    if (monthlyUsed >= cap) {
+      const capLabel = limits.plan === "exam_sprint" ? `${EXAM_SPRINT_SESSION_LIMIT} \u062C\u0644\u0633\u0647 \u062F\u0631 \u06F1\u06F4 \u0631\u0648\u0632` : `${PRO_MONTHLY_FAIR_USE_LIMIT} \u062C\u0644\u0633\u0647 \u062F\u0631 \u0645\u0627\u0647`;
       res.status(403).json({
-        error: "\u0633\u0642\u0641 \u0645\u0635\u0631\u0641 \u0645\u0646\u0635\u0641\u0627\u0646\u0647 \u0645\u0627\u0647\u0627\u0646\u0647 (\u06F8\u06F0 \u062C\u0644\u0633\u0647 \u062F\u0631 \u0645\u0627\u0647) \u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A. \u0633\u0647\u0645\u06CC\u0647 \u062F\u0631 \u0627\u0628\u062A\u062F\u0627\u06CC \u0645\u0627\u0647 \u062C\u062F\u06CC\u062F \u0628\u0627\u0632\u0646\u0634\u0627\u0646\u06CC \u0645\u06CC\u200C\u0634\u0648\u062F.",
+        error: `\u0633\u0642\u0641 \u0645\u0635\u0631\u0641 \u0645\u0646\u0635\u0641\u0627\u0646\u0647 (${capLabel}) \u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A.`,
         code: "FAIR_USE_LIMIT"
       });
       return;
@@ -1060,9 +1334,9 @@ sessionsRouter.post("/", (req, res) => {
     part: parsed.data.part,
     scenarioId: parsed.data.scenarioId,
     topicLabelFa: parsed.data.topicLabelFa,
-    firstQuestion: parsed.data.firstQuestion
+    firstQuestion: parsed.data.firstQuestion,
+    cueCard: parsed.data.cueCard ?? null
   });
-  db.incrementSessionsCount(req.user.id);
   res.status(201).json({ session });
 });
 
@@ -1338,7 +1612,7 @@ A${i + 1}: ${turn.userTranscript || "[No spoken response recorded]"}`
     const clipsToAttach = input.hasAudio ? input.audioClips && input.audioClips.length > 0 ? input.audioClips : input.latestAudio?.buffer?.length ? [input.latestAudio] : [] : [];
     const effectiveHasAudio = input.hasAudio && clipsToAttach.length > 0;
     if (effectiveHasAudio) {
-      clipsToAttach.slice(-5).forEach((clip, idx) => {
+      clipsToAttach.slice(-8).forEach((clip, idx) => {
         baseContent.push({
           type: "text",
           text: `Audio clip ${idx + 1} (candidate response):`
@@ -1354,7 +1628,7 @@ A${i + 1}: ${turn.userTranscript || "[No spoken response recorded]"}`
       type: "text",
       text: [
         `Evaluate this IELTS Speaking Part ${input.part} session (Topic: ${input.topicLabelFa}).`,
-        effectiveHasAudio ? `Audio clips attached: ${Math.min(clipsToAttach.length, 5)}. Assess pronunciation directly from the audio.` : 'No audio clips available (transcript only). Set pronunciation=null, provisional=true, confidence="low".',
+        effectiveHasAudio ? `Audio clips attached: ${Math.min(clipsToAttach.length, 8)}. Assess pronunciation directly from the audio.` : 'No audio clips available (transcript only). Set pronunciation=null, provisional=true, confidence="low".',
         "Session transcript:",
         transcriptBlock || "[Empty session]"
       ].join("\n\n")
@@ -1412,6 +1686,16 @@ IMPORTANT: Your previous output failed schema validation. Ensure every numeric b
             c.pronunciation = null;
           } else if (typeof c.pronunciation === "number") {
             c.pronunciation = roundToHalf(c.pronunciation);
+          }
+          const scoredValues = [
+            c.fluency_coherence,
+            c.lexical_resource,
+            c.grammatical_range_accuracy,
+            effectiveHasAudio ? c.pronunciation : null
+          ].filter((v) => typeof v === "number");
+          if (scoredValues.length >= 3) {
+            const avg = scoredValues.reduce((sum, v) => sum + v, 0) / scoredValues.length;
+            rawParsed.overall_band = roundToHalf(avg);
           }
         }
         if (Array.isArray(rawParsed.top_errors) && rawParsed.top_errors.length > 3) {
@@ -1491,9 +1775,10 @@ var GroqWhisperProvider = class {
       err.status = 503;
       throw err;
     }
-    const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "mp4" : "webm";
+    const lowerMime = (mimeType || "").split(";")[0].trim().toLowerCase();
+    const ext = lowerMime.includes("wav") ? "wav" : lowerMime.includes("mpeg") || lowerMime.includes("mp3") ? "mp3" : lowerMime.includes("ogg") ? "ogg" : lowerMime.includes("mp4") || lowerMime.includes("m4a") ? "m4a" : lowerMime.includes("aac") ? "aac" : "webm";
     const formData = new FormData();
-    formData.append("file", new Blob([new Uint8Array(audioBuffer)], { type: mimeType }), `answer.${ext}`);
+    formData.append("file", new Blob([new Uint8Array(audioBuffer)], { type: lowerMime || "audio/webm" }), `answer.${ext}`);
     formData.append("model", config.groqWhisperModel);
     formData.append("language", lang);
     formData.append("response_format", "verbose_json");
@@ -1544,48 +1829,61 @@ function getExaminerProvider() {
 }
 
 // server/lib/audio/normalize.ts
-import { execFile } from "node:child_process";
-import crypto3 from "node:crypto";
-import fs4 from "node:fs/promises";
-import os from "node:os";
-import path4 from "node:path";
-import { promisify } from "node:util";
-var execFileAsync = promisify(execFile);
-var FFMPEG_BIN = "/usr/bin/ffmpeg";
-var FFPROBE_BIN = "/usr/bin/ffprobe";
-function extensionFromMime(mimeType) {
-  const clean = mimeType.split(";")[0].trim().toLowerCase();
-  if (clean.includes("mp4") || clean.includes("m4a") || clean.includes("aac")) return "m4a";
-  if (clean.includes("ogg")) return "ogg";
-  if (clean.includes("wav")) return "wav";
-  if (clean.includes("mpeg") || clean.includes("mp3")) return "mp3";
-  return "webm";
-}
+var ALLOWED_BASE_MIMES = /* @__PURE__ */ new Set([
+  ...ALLOWED_AUDIO_MIME_TYPES.map((m) => m.split(";")[0].trim().toLowerCase()),
+  "audio/mp3",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/wav",
+  "audio/x-wav"
+]);
 function createAudioError(message, status) {
   const err = new Error(message);
   err.status = status;
   return err;
 }
-async function probeDurationSeconds(filePath) {
-  try {
-    const { stdout } = await execFileAsync(
-      FFPROBE_BIN,
-      [
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration",
-        "-of",
-        "default=noprint_wrappers=1:nokey=1",
-        filePath
-      ],
-      { timeout: 1e4 }
-    );
-    const parsed = Number.parseFloat(stdout.trim());
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  } catch {
-    return 0;
+function normalizeMime3(rawMime) {
+  const base = (rawMime || "").split(";")[0].trim().toLowerCase();
+  if (base === "audio/x-wav") return "audio/wav";
+  if (base === "audio/x-m4a" || base === "audio/m4a") return "audio/mp4";
+  if (base === "audio/mp3") return "audio/mpeg";
+  return base;
+}
+function hasValidAudioSignature(buf) {
+  if (buf.length < 12) return false;
+  const b0 = buf[0];
+  const b1 = buf[1];
+  const b2 = buf[2];
+  const b3 = buf[3];
+  if (b0 === 82 && b1 === 73 && b2 === 70 && b3 === 70 && buf[8] === 87 && buf[9] === 65 && buf[10] === 86 && buf[11] === 69) {
+    return true;
   }
+  if (b0 === 26 && b1 === 69 && b2 === 223 && b3 === 163) {
+    return true;
+  }
+  if (b0 === 79 && b1 === 103 && b2 === 103 && b3 === 83) {
+    return true;
+  }
+  if (buf[4] === 102 && buf[5] === 116 && buf[6] === 121 && buf[7] === 112) {
+    return true;
+  }
+  if (b0 === 73 && b1 === 68 && b2 === 51 || b0 === 255 && (b1 & 224) === 224) {
+    return true;
+  }
+  if (b0 === 102 && b1 === 76 && b2 === 97 && b3 === 67) {
+    return true;
+  }
+  return false;
+}
+function estimateWavDurationSeconds(buf) {
+  if (buf.length >= 44 && buf[0] === 82 && buf[1] === 73 && buf[2] === 70 && buf[3] === 70 && buf[8] === 87 && buf[9] === 65 && buf[10] === 86 && buf[11] === 69) {
+    const byteRate = buf.readUInt32LE(28);
+    if (byteRate > 0) {
+      return Math.round((buf.length - 44) / byteRate * 10) / 10;
+    }
+  }
+  return 0;
 }
 async function normalizeAudioBuffer(inputBuffer, mimeType) {
   if (!inputBuffer || inputBuffer.length === 0) {
@@ -1594,101 +1892,21 @@ async function normalizeAudioBuffer(inputBuffer, mimeType) {
   if (inputBuffer.length > MAX_AUDIO_SIZE_BYTES) {
     throw createAudioError("\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0646\u0628\u0627\u06CC\u062F \u0628\u06CC\u0634\u062A\u0631 \u0627\u0632 \u06F1\u06F0 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A \u0628\u0627\u0634\u062F.", 413);
   }
-  const workDir = path4.join(os.tmpdir(), `spexa-audio-${crypto3.randomUUID()}`);
-  const ext = extensionFromMime(mimeType);
-  const inputPath = path4.join(workDir, `input.${ext}`);
-  const outputPath = path4.join(workDir, "normalized.wav");
-  await fs4.mkdir(workDir, { recursive: true });
-  try {
-    await fs4.writeFile(inputPath, inputBuffer);
-    const rawDuration = await probeDurationSeconds(inputPath);
-    if (rawDuration > MAX_AUDIO_DURATION_SECONDS + 2) {
-      throw createAudioError(
-        "\u0645\u062F\u062A \u0632\u0645\u0627\u0646 \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0646\u0628\u0627\u06CC\u062F \u0628\u06CC\u0634\u062A\u0631 \u0627\u0632 \u06F2 \u062F\u0642\u06CC\u0642\u0647 \u0648 \u06F3\u06F0 \u062B\u0627\u0646\u06CC\u0647 \u0628\u0627\u0634\u062F.",
-        400
-      );
-    }
-    await execFileAsync(
-      FFMPEG_BIN,
-      [
-        "-y",
-        "-i",
-        inputPath,
-        "-t",
-        String(MAX_AUDIO_DURATION_SECONDS + 5),
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-acodec",
-        "pcm_s16le",
-        "-f",
-        "wav",
-        outputPath
-      ],
-      { timeout: 25e3, maxBuffer: 2 * 1024 * 1024 }
-    );
-    const outDuration = await probeDurationSeconds(outputPath);
-    const effectiveDuration = outDuration || rawDuration;
-    if (effectiveDuration > MAX_AUDIO_DURATION_SECONDS + 2) {
-      throw createAudioError(
-        "\u0645\u062F\u062A \u0632\u0645\u0627\u0646 \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0646\u0628\u0627\u06CC\u062F \u0628\u06CC\u0634\u062A\u0631 \u0627\u0632 \u06F2 \u062F\u0642\u06CC\u0642\u0647 \u0648 \u06F3\u06F0 \u062B\u0627\u0646\u06CC\u0647 \u0628\u0627\u0634\u062F.",
-        400
-      );
-    }
-    const wavBuffer = await fs4.readFile(outputPath);
-    if (wavBuffer.length < 100) {
-      throw createAudioError("\u0635\u062F\u0627\u06CC \u0636\u0628\u0637\u200C\u0634\u062F\u0647 \u0642\u0627\u0628\u0644 \u067E\u0631\u062F\u0627\u0632\u0634 \u0646\u06CC\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0648\u0627\u0636\u062D\u200C\u062A\u0631 \u0635\u062D\u0628\u062A \u06A9\u0646\u06CC\u062F.", 400);
-    }
-    return {
-      buffer: wavBuffer,
-      mimeType: "audio/wav",
-      durationSec: Math.round(effectiveDuration * 10) / 10
-    };
-  } catch (err) {
-    if (err?.status) {
-      throw err;
-    }
+  const baseRaw = (mimeType || "").split(";")[0].trim().toLowerCase();
+  if (!ALLOWED_BASE_MIMES.has(baseRaw)) {
     throw createAudioError(
-      "\u067E\u0631\u062F\u0627\u0632\u0634 \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062F. \u0641\u0631\u0645\u062A \u0635\u062F\u0627 \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0646\u0645\u06CC\u200C\u0634\u0648\u062F \u06CC\u0627 \u0641\u0627\u06CC\u0644 \u0646\u0627\u0642\u0635 \u0627\u0633\u062A.",
+      "\u0641\u0631\u0645\u062A \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0646\u0645\u06CC\u200C\u0634\u0648\u062F. \u0644\u0637\u0641\u0627\u064B \u0628\u0627 \u0641\u0631\u0645\u062A MP4\u060C WebM\u060C OGG \u06CC\u0627 WAV \u0636\u0628\u0637 \u06A9\u0646\u06CC\u062F.",
       400
     );
-  } finally {
-    await fs4.rm(workDir, { recursive: true, force: true }).catch(() => {
-    });
   }
-}
-
-// server/middleware/rateLimit.ts
-var windowBuckets = /* @__PURE__ */ new Map();
-function rateLimitAi(maxPerMinute = 18) {
-  return (req, res, next) => {
-    const key = req.user?.id || req.ip || "anonymous";
-    const now = Date.now();
-    const windowMs = 60 * 1e3;
-    const prev = (windowBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
-    if (prev.length >= maxPerMinute) {
-      res.status(429).json({
-        error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u0634\u0645\u0627 \u062F\u0631 \u06CC\u06A9 \u062F\u0642\u06CC\u0642\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u06A9\u0645\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F."
-      });
-      return;
-    }
-    prev.push(now);
-    windowBuckets.set(key, prev);
-    if (req.user) {
-      const sub = getActiveSubscription(req.user.id);
-      const limit = sub ? DAILY_AI_CALL_LIMIT_PRO : DAILY_AI_CALL_LIMIT_FREE;
-      const usage = getUsageCounter(req.user.id);
-      if (usage.dailyCalls >= limit) {
-        res.status(429).json({
-          error: "\u0633\u0642\u0641 \u0631\u0648\u0632\u0627\u0646\u0647 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u0634\u0645\u0627 \u062A\u0645\u0627\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A. \u0641\u0631\u062F\u0627 \u062F\u0648\u0628\u0627\u0631\u0647 \u0627\u0645\u062A\u062D\u0627\u0646 \u06A9\u0646\u06CC\u062F \u06CC\u0627 \u0637\u0631\u062D \u062E\u0648\u062F \u0631\u0627 \u0627\u0631\u062A\u0642\u0627 \u062F\u0647\u06CC\u062F."
-        });
-        return;
-      }
-      db.incrementDailyCalls(req.user.id);
-    }
-    next();
+  if (!hasValidAudioSignature(inputBuffer)) {
+    throw createAudioError("\u0645\u062D\u062A\u0648\u0627\u06CC \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u062F\u0648\u0628\u0627\u0631\u0647 \u0636\u0628\u0637 \u06A9\u0646\u06CC\u062F.", 400);
+  }
+  const cleanMime = normalizeMime3(mimeType);
+  return {
+    buffer: inputBuffer,
+    mimeType: cleanMime,
+    durationSec: estimateWavDurationSeconds(inputBuffer)
   };
 }
 
@@ -1738,8 +1956,10 @@ function handleSingleAudioUpload(req, res, next) {
 var aiRouter = Router4();
 var sessionAudioCache = /* @__PURE__ */ new Map();
 var CACHE_TTL_MS = 30 * 60 * 1e3;
-var MAX_CLIPS_PER_SESSION = 5;
+var MAX_CLIPS_PER_SESSION = 8;
 var MAX_BYTES_PER_SESSION = 20 * 1024 * 1024;
+var ttsCache = /* @__PURE__ */ new Map();
+var MAX_TTS_CACHE_ITEMS = 40;
 function pruneAudioCache() {
   const now = Date.now();
   for (const [key, item] of sessionAudioCache.entries()) {
@@ -1759,6 +1979,10 @@ function appendSessionClip(key, clip) {
     clips.shift();
   }
   sessionAudioCache.set(key, { clips, updatedAt: Date.now() });
+}
+function isTransientUpstreamError(err) {
+  const status = err?.status || err?.statusCode || 0;
+  return status === 429 || status >= 500;
 }
 function extractApiError(err, fallbackFa) {
   const statusRaw = err?.status || err?.statusCode || 500;
@@ -1784,23 +2008,81 @@ function extractApiError(err, fallbackFa) {
   };
 }
 aiRouter.use(requireAuth);
+aiRouter.post("/tts", rateLimitAi(30), async (req, res) => {
+  const parsed = z2.object({
+    text: z2.string().trim().min(1).max(600),
+    lang: z2.enum(["en-GB", "en-US"]).default("en-GB")
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "\u0645\u062A\u0646 \u067E\u062E\u0634 \u0635\u0648\u062A\u06CC \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
+    return;
+  }
+  const cacheKey = `${parsed.data.lang}:${parsed.data.text}`;
+  const cached = ttsCache.get(cacheKey);
+  if (cached) {
+    res.json({ audioBase64: cached, mimeType: "audio/wav" });
+    return;
+  }
+  try {
+    ensureGeminiKey();
+    const interaction = await audioAi.interactions.create({
+      model: config.geminiTtsModel,
+      input: [
+        {
+          type: "text",
+          text: parsed.data.text,
+          annotations: [
+            {
+              type: "speech_metadata",
+              style: "Calm, clear, polite IELTS speaking examiner voice"
+            }
+          ]
+        }
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [
+          {
+            language: parsed.data.lang,
+            voice: "Kore"
+          }
+        ]
+      },
+      store: false
+    });
+    const data = interaction.output_audio?.data;
+    if (!data) {
+      res.status(502).json({ error: "\u062A\u0648\u0644\u06CC\u062F \u0635\u062F\u0627\u06CC \u0622\u0632\u0645\u0648\u0646\u200C\u06AF\u06CC\u0631\u0646\u062F\u0647 \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062F." });
+      return;
+    }
+    if (ttsCache.size >= MAX_TTS_CACHE_ITEMS) {
+      const oldestKey = ttsCache.keys().next().value;
+      if (oldestKey) ttsCache.delete(oldestKey);
+    }
+    ttsCache.set(cacheKey, data);
+    res.json({ audioBase64: data, mimeType: "audio/wav" });
+  } catch (err) {
+    const { status, message } = extractApiError(err, "\u067E\u062E\u0634 \u0635\u0648\u062A\u06CC \u0627\u0628\u0631\u06CC \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u06CC\u0633\u062A.");
+    res.status(status).json({ error: message });
+  }
+});
 aiRouter.post("/transcribe", rateLimitAi(20), handleSingleAudioUpload, async (req, res) => {
   if (!req.file?.buffer?.length) {
     res.status(400).json({ error: "\u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A." });
     return;
   }
   try {
-    const normalized = await normalizeAudioBuffer(
+    const validated = await normalizeAudioBuffer(
       req.file.buffer,
       req.file.mimetype || "audio/webm"
     );
     const stt = getSTTProvider();
-    const result = await stt.transcribe(normalized.buffer, normalized.mimeType, "en");
+    const result = await stt.transcribe(validated.buffer, validated.mimeType, "en");
     res.json({
       text: result.text,
       segments: result.segments,
       source: result.source,
-      durationSec: normalized.durationSec
+      durationSec: validated.durationSec
     });
   } catch (err) {
     const { status, message } = extractApiError(err, "\u062A\u0628\u062F\u06CC\u0644 \u0635\u062F\u0627 \u0628\u0647 \u0645\u062A\u0646 \u0627\u0646\u062C\u0627\u0645 \u0646\u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.");
@@ -1823,6 +2105,30 @@ aiRouter.post("/examiner/turn", rateLimitAi(18), handleSingleAudioUpload, async 
     res.status(404).json({ error: "\u062C\u0644\u0633\u0647 \u062A\u0645\u0631\u06CC\u0646 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
     return;
   }
+  if (!session.quotaCharged) {
+    const limits = getSessionLimitForUser(req.user.id);
+    if (limits.plan === "free") {
+      const usage = getUsageCounter(req.user.id);
+      if (usage.sessionsUsed >= FREE_WEEKLY_SESSION_LIMIT) {
+        res.status(403).json({
+          error: "\u0633\u0647\u0645\u06CC\u0647 \u06F3 \u062C\u0644\u0633\u0647 \u0647\u0641\u062A\u06AF\u06CC \u0637\u0631\u062D \u0631\u0627\u06CC\u06AF\u0627\u0646 \u0634\u0645\u0627 \u062A\u0645\u0627\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A. \u0628\u0631\u0627\u06CC \u0627\u062F\u0627\u0645\u0647 \u0637\u0631\u062D \u062E\u0648\u062F \u0631\u0627 \u0627\u0631\u062A\u0642\u0627 \u062F\u0647\u06CC\u062F.",
+          code: "QUOTA_EXCEEDED"
+        });
+        return;
+      }
+    } else {
+      const monthlyUsed = getMonthlySessionsUsed(req.user.id);
+      const cap = limits.monthlyLimit ?? PRO_MONTHLY_FAIR_USE_LIMIT;
+      if (monthlyUsed >= cap) {
+        const capLabel = limits.plan === "exam_sprint" ? `${EXAM_SPRINT_SESSION_LIMIT} \u062C\u0644\u0633\u0647 \u062F\u0631 \u06F1\u06F4 \u0631\u0648\u0632` : `${PRO_MONTHLY_FAIR_USE_LIMIT} \u062C\u0644\u0633\u0647 \u062F\u0631 \u0645\u0627\u0647`;
+        res.status(403).json({
+          error: `\u0633\u0642\u0641 \u0645\u0635\u0631\u0641 \u0645\u0646\u0635\u0641\u0627\u0646\u0647 (${capLabel}) \u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A.`,
+          code: "FAIR_USE_LIMIT"
+        });
+        return;
+      }
+    }
+  }
   const currentTurn = session.turns[session.turns.length - 1];
   if (!currentTurn) {
     res.status(400).json({ error: "\u0633\u0648\u0627\u0644 \u0641\u0639\u0644\u06CC \u062F\u0631 \u0627\u06CC\u0646 \u062C\u0644\u0633\u0647 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F." });
@@ -1832,11 +2138,11 @@ aiRouter.post("/examiner/turn", rateLimitAi(18), handleSingleAudioUpload, async 
   let userTranscript = (parsed.data.manualTranscript || "").trim();
   let sttSource = parsed.data.sttSource || null;
   let audioForExaminer = null;
+  let validatedAudio = null;
   let turnHasAudio = false;
   if (req.file?.buffer?.length) {
-    let normalized;
     try {
-      normalized = await normalizeAudioBuffer(
+      validatedAudio = await normalizeAudioBuffer(
         req.file.buffer,
         req.file.mimetype || "audio/webm"
       );
@@ -1851,7 +2157,7 @@ aiRouter.post("/examiner/turn", rateLimitAi(18), handleSingleAudioUpload, async 
     if (config.sttProvider === "groq_whisper" && !userTranscript) {
       try {
         const stt = getSTTProvider();
-        const sttRes = await stt.transcribe(normalized.buffer, normalized.mimeType, "en");
+        const sttRes = await stt.transcribe(validatedAudio.buffer, validatedAudio.mimeType, "en");
         userTranscript = sttRes.text;
         sttSource = "groq_whisper";
         turnHasAudio = false;
@@ -1864,10 +2170,9 @@ aiRouter.post("/examiner/turn", rateLimitAi(18), handleSingleAudioUpload, async 
         return;
       }
     } else {
-      audioForExaminer = { buffer: normalized.buffer, mimeType: normalized.mimeType };
+      audioForExaminer = { buffer: validatedAudio.buffer, mimeType: validatedAudio.mimeType };
       sttSource = "gemini_audio";
       turnHasAudio = true;
-      appendSessionClip(cacheKey, normalized);
     }
   } else if (userTranscript) {
     sttSource = sttSource || "web_speech_demo";
@@ -1878,30 +2183,59 @@ aiRouter.post("/examiner/turn", rateLimitAi(18), handleSingleAudioUpload, async 
     return;
   }
   const history = session.turns.slice(0, -1).filter((t) => t.userTranscript).map((t) => ({ question: t.question, userTranscript: t.userTranscript }));
+  const examiner = getExaminerProvider();
   try {
-    const examiner = getExaminerProvider();
-    const output = await examiner.generateTurn({
-      part: session.part,
-      targetBand: req.user.targetBand,
-      topicLabelFa: session.topicLabelFa,
-      history,
-      currentQuestion: currentTurn.question,
-      userTranscript,
-      userAudio: audioForExaminer
-    });
+    let output;
+    try {
+      output = await examiner.generateTurn({
+        part: session.part,
+        targetBand: req.user.targetBand,
+        topicLabelFa: session.topicLabelFa,
+        history,
+        currentQuestion: currentTurn.question,
+        userTranscript,
+        userAudio: audioForExaminer
+      });
+      if (turnHasAudio && validatedAudio) {
+        appendSessionClip(cacheKey, validatedAudio);
+      }
+    } catch (primaryErr) {
+      if (audioForExaminer && validatedAudio && config.groqApiKey && isTransientUpstreamError(primaryErr)) {
+        const groq = new GroqWhisperProvider();
+        const sttRes = await groq.transcribe(validatedAudio.buffer, validatedAudio.mimeType, "en");
+        userTranscript = sttRes.text;
+        sttSource = "groq_whisper";
+        turnHasAudio = false;
+        audioForExaminer = null;
+        output = await examiner.generateTurn({
+          part: session.part,
+          targetBand: req.user.targetBand,
+          topicLabelFa: session.topicLabelFa,
+          history,
+          currentQuestion: currentTurn.question,
+          userTranscript,
+          userAudio: null
+        });
+      } else {
+        throw primaryErr;
+      }
+    }
     const finalTranscript = (output.transcript || userTranscript || "").trim();
-    if (!finalTranscript && audioForExaminer) {
+    if (!finalTranscript && turnHasAudio) {
       res.status(400).json({
         error: "\u0635\u062F\u0627\u06CC \u0648\u0627\u0636\u062D\u06CC \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0636\u0628\u0637\u200C\u0634\u062F\u0647 \u0634\u0646\u06CC\u062F\u0647 \u0646\u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0646\u0632\u062F\u06CC\u06A9\u200C\u062A\u0631 \u0628\u0647 \u0645\u06CC\u06A9\u0631\u0648\u0641\u0648\u0646 \u0635\u062D\u0628\u062A \u06A9\u0646\u06CC\u062F \u0648 \u062F\u0648\u0628\u0627\u0631\u0647 \u0636\u0628\u0637 \u06A9\u0646\u06CC\u062F."
       });
       return;
+    }
+    if (db.markSessionQuotaCharged(session.id)) {
+      db.incrementSessionsCount(req.user.id);
     }
     const nextText = output.shouldEnd ? "" : `${output.acknowledgement} ${output.nextQuestion}`.trim();
     const updated = db.recordTurnAnswer({
       sessionId: session.id,
       userTranscript: finalTranscript,
       hasAudio: turnHasAudio,
-      audioRetained: turnHasAudio && Boolean(req.user.keepAudioHistory),
+      audioRetained: false,
       sttSource,
       nextExaminerQuestion: nextText || null
     });
@@ -1987,11 +2321,11 @@ var dashboardRouter = Router5();
 dashboardRouter.use(requireAuth);
 function calculateStreakDays(completedDates) {
   if (completedDates.length === 0) return 0;
-  const uniqueDays = Array.from(new Set(completedDates.map((iso) => iso.slice(0, 10)))).sort(
-    (a, b) => a > b ? -1 : 1
-  );
-  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
+  const uniqueDays = Array.from(
+    new Set(completedDates.map((iso) => getTehranDateKey(new Date(iso))))
+  ).sort((a, b) => a > b ? -1 : 1);
+  const today = getTehranDateKey(/* @__PURE__ */ new Date());
+  const yesterday = getTehranDateKey(new Date(Date.now() - 24 * 60 * 60 * 1e3));
   if (uniqueDays[0] !== today && uniqueDays[0] !== yesterday) {
     return 0;
   }
@@ -2010,7 +2344,8 @@ function calculateStreakDays(completedDates) {
 }
 dashboardRouter.get("/", (req, res) => {
   const userId = req.user.id;
-  const pro = isUserPro(userId);
+  const limits = getSessionLimitForUser(userId);
+  const pro = limits.plan !== "free";
   const sessions = db.listUserSessions(userId);
   const completed = sessions.filter((s) => s.status === "completed" && s.overallBand !== null);
   const monthlySessionsUsed = getMonthlySessionsUsed(userId);
@@ -2023,6 +2358,12 @@ dashboardRouter.get("/", (req, res) => {
       isPro: false,
       historyLocked: true,
       firstCompletedSessionId: req.user.firstCompletedSessionId ?? null,
+      activeSessions: sessions.filter((s) => s.status === "active").slice(0, 3).map((s) => ({
+        id: s.id,
+        part: s.part,
+        topicLabelFa: s.topicLabelFa,
+        startedAt: s.startedAt
+      })),
       monthlySessionsUsed,
       monthlyFairUseLimit: null,
       summary: {
@@ -2066,8 +2407,14 @@ dashboardRouter.get("/", (req, res) => {
     isPro: true,
     historyLocked: false,
     firstCompletedSessionId: req.user.firstCompletedSessionId ?? null,
+    activeSessions: sessions.filter((s) => s.status === "active").slice(0, 5).map((s) => ({
+      id: s.id,
+      part: s.part,
+      topicLabelFa: s.topicLabelFa,
+      startedAt: s.startedAt
+    })),
     monthlySessionsUsed,
-    monthlyFairUseLimit: PRO_MONTHLY_FAIR_USE_LIMIT,
+    monthlyFairUseLimit: limits.monthlyLimit,
     summary: {
       streakDays,
       totalCompleted: completed.length,
@@ -2085,7 +2432,10 @@ dashboardRouter.get("/", (req, res) => {
       startedAt: s.startedAt,
       finishedAt: s.finishedAt,
       status: s.status,
-      overallBand: s.overallBand
+      overallBand: s.overallBand,
+      audioAvailable: s.audioAvailable,
+      provisional: s.provisional,
+      reportTier: s.reportTier
     }))
   });
 });
@@ -2099,6 +2449,7 @@ dashboardRouter.post("/plans/:id/toggle", (req, res) => {
 });
 
 // server/routes/billing.ts
+import crypto6 from "node:crypto";
 import { Router as Router6 } from "express";
 import { z as z3 } from "zod";
 
@@ -2121,21 +2472,64 @@ var AdminManualAdapter = class {
 };
 
 // server/lib/payments/bazaarIabAdapter.ts
-import crypto4 from "node:crypto";
+import crypto3 from "node:crypto";
+var BAZAAR_TOKEN_URL = "https://pardakht.cafebazaar.ir/devapi/v2/auth/token/";
+var BAZAAR_VALIDATE_BASE = "https://pardakht.cafebazaar.ir/devapi/v2/api/validate";
+var REQUEST_TIMEOUT_MS = 1e4;
+var cachedAccessToken = null;
+var cachedAccessTokenExpiresAt = 0;
+function resetBazaarTokenCache() {
+  cachedAccessToken = null;
+  cachedAccessTokenExpiresAt = 0;
+}
 var BazaarIabAdapter = class {
   constructor() {
     this.id = "bazaar_iab";
   }
+  get hasOAuthRefresh() {
+    return Boolean(
+      config.bazaarClientId && config.bazaarClientSecret && config.bazaarRefreshToken
+    );
+  }
   get isConfigured() {
-    return Boolean(config.bazaarPackageName && config.bazaarApiKey);
+    return Boolean(config.bazaarPackageName && (this.hasOAuthRefresh || config.bazaarAccessToken));
+  }
+  async getAccessToken() {
+    if (cachedAccessToken && Date.now() < cachedAccessTokenExpiresAt - 6e4) {
+      return cachedAccessToken;
+    }
+    if (this.hasOAuthRefresh) {
+      const body = new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: config.bazaarClientId,
+        client_secret: config.bazaarClientSecret,
+        refresh_token: config.bazaarRefreshToken
+      });
+      const res = await fetch(BAZAAR_TOKEN_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: body.toString(),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data.access_token) return null;
+      cachedAccessToken = data.access_token;
+      const ttlMs = typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in * 1e3 : 36e5;
+      cachedAccessTokenExpiresAt = Date.now() + ttlMs;
+      return cachedAccessToken;
+    }
+    return config.bazaarAccessToken || null;
   }
   async requestPayment(input) {
-    const token = `BZ-PENDING-${crypto4.randomBytes(6).toString("hex").toUpperCase()}`;
+    const token = `BZ-PENDING-${crypto3.randomBytes(6).toString("hex").toUpperCase()}`;
     return {
       authority: token,
       paymentUrl: "",
       mode: "bazaar_iab_stub",
-      messageFa: this.isConfigured ? `\u0634\u0646\u0627\u0633\u0647 \u0645\u062D\u0635\u0648\u0644 ${input.plan} \u0628\u0631\u0627\u06CC \u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0622\u0645\u0627\u062F\u0647 \u0627\u0633\u062A. \u067E\u0631\u062F\u0627\u062E\u062A \u0627\u0632 \u0637\u0631\u06CC\u0642 \u0627\u067E\u0644\u06CC\u06A9\u06CC\u0634\u0646 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0627\u0646\u062C\u0627\u0645 \u0645\u06CC\u200C\u0634\u0648\u062F.` : "\u067E\u0631\u062F\u0627\u062E\u062A \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0648\u06CC\u0698\u0647 \u0646\u0633\u062E\u0647 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F (APK) \u0627\u0633\u062A. \u067E\u0633 \u0627\u0632 \u062A\u0646\u0638\u06CC\u0645 \u06A9\u0644\u06CC\u062F\u0647\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0641\u0639\u0627\u0644 \u062E\u0648\u0627\u0647\u062F \u0634\u062F."
+      messageFa: this.isConfigured ? `\u0634\u0646\u0627\u0633\u0647 \u0645\u062D\u0635\u0648\u0644 ${input.plan} \u0628\u0631\u0627\u06CC \u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0622\u0645\u0627\u062F\u0647 \u0627\u0633\u062A. \u067E\u0631\u062F\u0627\u062E\u062A \u0627\u0632 \u0637\u0631\u06CC\u0642 \u0627\u067E\u0644\u06CC\u06A9\u06CC\u0634\u0646 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0627\u0646\u062C\u0627\u0645 \u0645\u06CC\u200C\u0634\u0648\u062F.` : "\u067E\u0631\u062F\u0627\u062E\u062A \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0648\u06CC\u0698\u0647 \u0646\u0633\u062E\u0647 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F (APK) \u0627\u0633\u062A. \u067E\u0633 \u0627\u0632 \u062A\u0646\u0638\u06CC\u0645 \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC OAuth2 \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0641\u0639\u0627\u0644 \u062E\u0648\u0627\u0647\u062F \u0634\u062F."
     };
   }
   async verifyPayment(input) {
@@ -2150,11 +2544,19 @@ var BazaarIabAdapter = class {
       return {
         verified: false,
         refId: null,
-        messageFa: "\u062A\u0627\u06CC\u06CC\u062F \u062E\u0631\u06CC\u062F \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u0627\u062A\u0635\u0627\u0644 \u0646\u0633\u062E\u0647 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F (APK) \u0648 \u062A\u0646\u0638\u06CC\u0645 \u06A9\u0644\u06CC\u062F\u0647\u0627\u06CC BAZAAR_API_KEY \u0648 BAZAAR_PACKAGE_NAME \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0627\u0633\u062A."
+        messageFa: "\u062A\u0627\u06CC\u06CC\u062F \u062E\u0631\u06CC\u062F \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u062A\u0646\u0638\u06CC\u0645 BAZAAR_PACKAGE_NAME \u0648 \u0627\u0637\u0644\u0627\u0639\u0627\u062A OAuth2 \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0627\u0633\u062A."
       };
     }
     try {
-      const url = `https://pardakht.cafebazaar.ir/devapi/v2/api/validate/${encodeURIComponent(
+      const accessToken = await this.getAccessToken();
+      if (!accessToken) {
+        return {
+          verified: false,
+          refId: null,
+          messageFa: "\u062F\u0631\u06CC\u0627\u0641\u062A \u062A\u0648\u06A9\u0646 \u062A\u0627\u06CC\u06CC\u062F \u0627\u0632 \u0633\u0631\u0648\u0631 \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062F."
+        };
+      }
+      const url = `${BAZAAR_VALIDATE_BASE}/${encodeURIComponent(
         config.bazaarPackageName
       )}/inapp/${encodeURIComponent(input.productId)}/purchases/${encodeURIComponent(
         input.authority
@@ -2162,9 +2564,13 @@ var BazaarIabAdapter = class {
       const res = await fetch(url, {
         method: "GET",
         headers: {
-          "CAFEBAZAAR-PISHKHAN-API-SECRET": config.bazaarApiKey
-        }
+          Authorization: `Bearer ${accessToken}`
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
+      if (res.status === 401 && this.hasOAuthRefresh) {
+        resetBazaarTokenCache();
+      }
       if (!res.ok) {
         return {
           verified: false,
@@ -2173,23 +2579,121 @@ var BazaarIabAdapter = class {
         };
       }
       const data = await res.json();
-      if (data.purchaseState === 0) {
+      if (data.purchaseState !== 0) {
         return {
-          verified: true,
-          refId: `BZ-${input.authority.slice(0, 12)}`,
-          messageFa: "\u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F."
+          verified: false,
+          refId: null,
+          messageFa: "\u0627\u06CC\u0646 \u062E\u0631\u06CC\u062F \u062F\u0631 \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0644\u063A\u0648 \u06CC\u0627 \u0628\u0627\u0632\u067E\u0631\u062F\u0627\u062E\u062A \u0634\u062F\u0647 \u0627\u0633\u062A."
+        };
+      }
+      if (input.expectedDeveloperPayload && data.developerPayload && data.developerPayload !== input.expectedDeveloperPayload) {
+        return {
+          verified: false,
+          refId: null,
+          messageFa: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u062A\u0627\u06CC\u06CC\u062F\u06CC\u0647 \u062E\u0631\u06CC\u062F \u0628\u0627 \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0634\u0645\u0627 \u0645\u0637\u0627\u0628\u0642\u062A \u0646\u062F\u0627\u0631\u062F."
         };
       }
       return {
-        verified: false,
-        refId: null,
-        messageFa: "\u0627\u06CC\u0646 \u062E\u0631\u06CC\u062F \u062F\u0631 \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0644\u063A\u0648 \u06CC\u0627 \u0628\u0627\u0632\u067E\u0631\u062F\u0627\u062E\u062A \u0634\u062F\u0647 \u0627\u0633\u062A."
+        verified: true,
+        refId: `BZ-${input.authority.slice(0, 12)}`,
+        consumptionState: data.consumptionState,
+        developerPayload: data.developerPayload ?? null,
+        messageFa: "\u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F."
       };
     } catch {
       return {
         verified: false,
         refId: null,
         messageFa: "\u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u0631 \u062A\u0627\u06CC\u06CC\u062F \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0628\u0631\u0642\u0631\u0627\u0631 \u0646\u0634\u062F."
+      };
+    }
+  }
+};
+
+// server/lib/payments/myketIabAdapter.ts
+import crypto4 from "node:crypto";
+var MYKET_API_BASE = "https://developer.myket.ir/api/partners/applications";
+var REQUEST_TIMEOUT_MS2 = 1e4;
+var MyketIabAdapter = class {
+  constructor() {
+    this.id = "myket_iab";
+  }
+  get isConfigured() {
+    return Boolean(config.myketPackageName && config.myketAccessToken);
+  }
+  async requestPayment(input) {
+    const token = `MK-PENDING-${crypto4.randomBytes(6).toString("hex").toUpperCase()}`;
+    return {
+      authority: token,
+      paymentUrl: "",
+      mode: "myket_iab_stub",
+      messageFa: this.isConfigured ? `\u0634\u0646\u0627\u0633\u0647 \u0645\u062D\u0635\u0648\u0644 ${input.plan} \u0628\u0631\u0627\u06CC \u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u0645\u0627\u06CC\u06A9\u062A \u0622\u0645\u0627\u062F\u0647 \u0627\u0633\u062A. \u067E\u0631\u062F\u0627\u062E\u062A \u0627\u0632 \u0637\u0631\u06CC\u0642 \u0627\u067E\u0644\u06CC\u06A9\u06CC\u0634\u0646 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F \u0645\u0627\u06CC\u06A9\u062A \u0627\u0646\u062C\u0627\u0645 \u0645\u06CC\u200C\u0634\u0648\u062F.` : "\u067E\u0631\u062F\u0627\u062E\u062A \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u0645\u0627\u06CC\u06A9\u062A \u0648\u06CC\u0698\u0647 \u0646\u0633\u062E\u0647 \u0627\u0646\u062F\u0631\u0648\u06CC\u062F (APK) \u0627\u0633\u062A. \u067E\u0633 \u0627\u0632 \u062A\u0646\u0638\u06CC\u0645 MYKET_PACKAGE_NAME \u0648 MYKET_ACCESS_TOKEN \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0641\u0639\u0627\u0644 \u062E\u0648\u0627\u0647\u062F \u0634\u062F."
+    };
+  }
+  async verifyPayment(input) {
+    if (input.status !== "OK") {
+      return {
+        verified: false,
+        refId: null,
+        messageFa: "\u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u0645\u0627\u06CC\u06A9\u062A \u0644\u063A\u0648 \u0634\u062F."
+      };
+    }
+    if (!this.isConfigured || !input.productId) {
+      return {
+        verified: false,
+        refId: null,
+        messageFa: "\u062A\u0627\u06CC\u06CC\u062F \u062E\u0631\u06CC\u062F \u0645\u0627\u06CC\u06A9\u062A \u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u062A\u0646\u0638\u06CC\u0645 MYKET_PACKAGE_NAME \u0648 MYKET_ACCESS_TOKEN \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u0627\u0633\u062A."
+      };
+    }
+    try {
+      const url = `${MYKET_API_BASE}/${encodeURIComponent(
+        config.myketPackageName
+      )}/purchases/products/${encodeURIComponent(input.productId)}/verify`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "X-Access-Token": config.myketAccessToken,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          tokenId: input.authority
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS2)
+      });
+      if (!res.ok) {
+        return {
+          verified: false,
+          refId: null,
+          messageFa: "\u062A\u0648\u06A9\u0646 \u062E\u0631\u06CC\u062F \u062F\u0631 \u0633\u0631\u0648\u0631 \u0645\u0627\u06CC\u06A9\u062A \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A."
+        };
+      }
+      const data = await res.json();
+      if (data.purchaseState !== 0) {
+        return {
+          verified: false,
+          refId: null,
+          messageFa: "\u0627\u06CC\u0646 \u062E\u0631\u06CC\u062F \u062F\u0631 \u0645\u0627\u06CC\u06A9\u062A \u0644\u063A\u0648 \u06CC\u0627 \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062F\u0647 \u0627\u0633\u062A."
+        };
+      }
+      if (input.expectedDeveloperPayload && data.developerPayload && data.developerPayload !== input.expectedDeveloperPayload) {
+        return {
+          verified: false,
+          refId: null,
+          messageFa: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u062A\u0627\u06CC\u06CC\u062F\u06CC\u0647 \u062E\u0631\u06CC\u062F \u0628\u0627 \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0634\u0645\u0627 \u0645\u0637\u0627\u0628\u0642\u062A \u0646\u062F\u0627\u0631\u062F."
+        };
+      }
+      return {
+        verified: true,
+        refId: `MK-${input.authority.slice(0, 12)}`,
+        consumptionState: data.consumptionState,
+        developerPayload: data.developerPayload ?? null,
+        messageFa: "\u062E\u0631\u06CC\u062F \u062F\u0631\u0648\u0646\u200C\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0627\u06CC \u0645\u0627\u06CC\u06A9\u062A \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F."
+      };
+    } catch {
+      return {
+        verified: false,
+        refId: null,
+        messageFa: "\u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u0631 \u062A\u0627\u06CC\u06CC\u062F \u0645\u0627\u06CC\u06A9\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0646\u0634\u062F."
       };
     }
   }
@@ -2307,7 +2811,18 @@ var ZarinPalAdapter = class {
 var billingRouter = Router6();
 var zarinpalAdapter = new ZarinPalAdapter();
 var bazaarAdapter = new BazaarIabAdapter();
+var myketAdapter = new MyketIabAdapter();
 var adminManualAdapter = new AdminManualAdapter();
+function createDeveloperPayload(userId, sku) {
+  const sig = crypto6.createHmac("sha256", config.jwtSecret).update(`${userId}:${sku}`).digest("hex").slice(0, 24);
+  return `spexa:${userId}:${sig}`;
+}
+function getStoreAdapter(provider) {
+  return provider === "myket_iab" ? myketAdapter : bazaarAdapter;
+}
+function getStorePrefix(provider) {
+  return provider === "myket_iab" ? "MK" : "BZ";
+}
 billingRouter.use(requireAuth);
 billingRouter.post("/checkout", async (req, res) => {
   const parsed = checkoutSchema.safeParse(req.body);
@@ -2320,7 +2835,7 @@ billingRouter.post("/checkout", async (req, res) => {
     res.status(400).json({ error: "\u0637\u0631\u062D \u0627\u0646\u062A\u062E\u0627\u0628\u06CC \u0642\u0627\u0628\u0644 \u062E\u0631\u06CC\u062F \u0646\u06CC\u0633\u062A." });
     return;
   }
-  const provider = parsed.data.provider === "bazaar_iab" ? bazaarAdapter : zarinpalAdapter;
+  const provider = parsed.data.provider === "myket_iab" ? myketAdapter : parsed.data.provider === "bazaar_iab" ? bazaarAdapter : zarinpalAdapter;
   const baseUrl = config.appUrl || `${req.protocol}://${req.get("host")}`;
   try {
     const result = await provider.requestPayment({
@@ -2331,13 +2846,18 @@ billingRouter.post("/checkout", async (req, res) => {
       description: `\u0627\u0634\u062A\u0631\u0627\u06A9 ${plan.nameFa} \u2014 Spexa`,
       callbackUrl: `${baseUrl}/pricing`
     });
-    if (result.mode === "bazaar_iab_stub") {
+    if (result.mode === "bazaar_iab_stub" || result.mode === "myket_iab_stub") {
+      const storeProvider = provider.id === "myket_iab" ? "myket_iab" : "bazaar_iab";
       res.json({
-        provider: provider.id,
+        provider: storeProvider,
         mode: result.mode,
+        configured: getStoreAdapter(storeProvider).isConfigured,
         authority: result.authority,
         sku: plan.sku,
-        paymentUrl: result.paymentUrl,
+        plan: plan.id,
+        consumable: Boolean(plan.consumable),
+        developerPayload: createDeveloperPayload(req.user.id, plan.sku),
+        paymentUrl: "",
         messageFa: result.messageFa
       });
       return;
@@ -2374,11 +2894,11 @@ billingRouter.post("/verify", async (req, res) => {
     res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u062A\u0627\u06CC\u06CC\u062F \u067E\u0631\u062F\u0627\u062E\u062A \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
     return;
   }
-  if (parsed.data.provider === "bazaar_iab") {
-    const productId = parsed.data.productId;
-    const plan2 = PRICING_PLANS.find((p) => p.id === productId);
+  if (parsed.data.provider === "bazaar_iab" || parsed.data.provider === "myket_iab") {
+    const storeProvider = parsed.data.provider;
+    const plan2 = PRICING_PLANS.find((p) => p.id === parsed.data.productId);
     if (!plan2 || plan2.id === "free") {
-      res.status(400).json({ error: "\u0634\u0646\u0627\u0633\u0647 \u0645\u062D\u0635\u0648\u0644 \u06A9\u0627\u0641\u0647\u200C\u0628\u0627\u0632\u0627\u0631 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
+      res.status(400).json({ error: "\u0634\u0646\u0627\u0633\u0647 \u0645\u062D\u0635\u0648\u0644 \u0641\u0631\u0648\u0634\u06AF\u0627\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
       return;
     }
     const existing = db.findPurchaseByToken(parsed.data.token);
@@ -2390,21 +2910,26 @@ billingRouter.post("/verify", async (req, res) => {
       res.json({
         verified: true,
         alreadyFulfilled: true,
+        shouldConsume: Boolean(plan2.consumable),
+        sku: plan2.sku,
         refId: existing.refId,
         messageFa: "\u0627\u06CC\u0646 \u062E\u0631\u06CC\u062F \u0642\u0628\u0644\u0627\u064B \u062A\u0627\u06CC\u06CC\u062F \u0648 \u0627\u0634\u062A\u0631\u0627\u06A9 \u0641\u0639\u0627\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A.",
         user: toPublicUser(req.user)
       });
       return;
     }
-    const verify2 = await bazaarAdapter.verifyPayment({
+    const adapter = getStoreAdapter(storeProvider);
+    const verify2 = await adapter.verifyPayment({
       authority: parsed.data.token,
       amountToman: plan2.priceToman,
       status: parsed.data.status,
-      productId: plan2.sku
+      productId: plan2.sku,
+      expectedDeveloperPayload: createDeveloperPayload(req.user.id, plan2.sku)
     });
     if (!verify2.verified) {
       res.status(400).json({
         verified: false,
+        shouldConsume: false,
         refId: null,
         messageFa: verify2.messageFa,
         user: toPublicUser(req.user)
@@ -2413,20 +2938,23 @@ billingRouter.post("/verify", async (req, res) => {
     }
     db.createPendingPurchase({
       userId: req.user.id,
-      provider: "bazaar_iab",
+      provider: storeProvider,
       productId: plan2.id,
       token: parsed.data.token,
       amountToman: plan2.priceToman
     });
+    const prefix = getStorePrefix(storeProvider);
     db.fulfillPurchaseIdempotent({
       token: parsed.data.token,
-      refId: verify2.refId || `BZ-${Date.now()}`,
+      refId: verify2.refId || `${prefix}-${Date.now()}`,
       durationDays: plan2.durationDays
     });
     const freshUser2 = db.findUserById(req.user.id);
     res.json({
       verified: true,
       alreadyFulfilled: false,
+      shouldConsume: Boolean(plan2.consumable),
+      sku: plan2.sku,
       refId: verify2.refId,
       messageFa: verify2.messageFa,
       user: toPublicUser(freshUser2)
@@ -2478,12 +3006,62 @@ billingRouter.post("/verify", async (req, res) => {
     user: toPublicUser(freshUser)
   });
 });
-billingRouter.post("/restore", (req, res) => {
+billingRouter.post("/restore", async (req, res) => {
+  const parsed = restorePurchasesSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u062E\u0631\u06CC\u062F \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
+    return;
+  }
+  let newlyVerifiedCount = 0;
+  const consumeTargets = [];
+  if (parsed.data.provider && parsed.data.purchases?.length) {
+    const storeProvider = parsed.data.provider;
+    const adapter = getStoreAdapter(storeProvider);
+    const prefix = getStorePrefix(storeProvider);
+    for (const item of parsed.data.purchases) {
+      const plan = PRICING_PLANS.find((p) => p.sku === item.sku && p.id !== "free");
+      if (!plan) continue;
+      const existing = db.findPurchaseByToken(item.token);
+      if (existing) {
+        if (existing.userId === req.user.id && existing.status === "verified" && plan.consumable) {
+          consumeTargets.push({ sku: plan.sku, token: item.token });
+        }
+        continue;
+      }
+      const verify = await adapter.verifyPayment({
+        authority: item.token,
+        amountToman: plan.priceToman,
+        status: "OK",
+        productId: plan.sku,
+        expectedDeveloperPayload: createDeveloperPayload(req.user.id, plan.sku)
+      });
+      if (!verify.verified) continue;
+      db.createPendingPurchase({
+        userId: req.user.id,
+        provider: storeProvider,
+        productId: plan.id,
+        token: item.token,
+        amountToman: plan.priceToman
+      });
+      db.fulfillPurchaseIdempotent({
+        token: item.token,
+        refId: verify.refId || `${prefix}-${Date.now()}`,
+        durationDays: plan.durationDays
+      });
+      newlyVerifiedCount += 1;
+      if (plan.consumable) {
+        consumeTargets.push({ sku: plan.sku, token: item.token });
+      }
+    }
+  }
   const purchases = db.listUserPurchases(req.user.id).filter((p) => p.status === "verified");
+  const freshUser = db.findUserById(req.user.id);
   res.json({
     purchases,
-    messageFa: purchases.length > 0 ? "\u062E\u0631\u06CC\u062F\u0647\u0627\u06CC \u062A\u0627\u06CC\u06CC\u062F\u0634\u062F\u0647 \u062D\u0633\u0627\u0628 \u0634\u0645\u0627 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0648 \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u0634\u062F\u0646\u062F." : "\u062E\u0631\u06CC\u062F \u0641\u0639\u0627\u0644\u06CC \u0628\u0631\u0627\u06CC \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.",
-    user: toPublicUser(req.user)
+    newlyVerifiedCount,
+    consumeTargets,
+    messageFa: newlyVerifiedCount > 0 ? `${newlyVerifiedCount} \u062E\u0631\u06CC\u062F \u062A\u0627\u06CC\u06CC\u062F\u0646\u0634\u062F\u0647 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0648 \u0631\u0648\u06CC \u062D\u0633\u0627\u0628 \u0634\u0645\u0627 \u0641\u0639\u0627\u0644 \u0634\u062F.` : purchases.length > 0 ? "\u062E\u0631\u06CC\u062F\u0647\u0627\u06CC \u062A\u0627\u06CC\u06CC\u062F\u0634\u062F\u0647 \u062D\u0633\u0627\u0628 \u0634\u0645\u0627 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0648 \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u0634\u062F\u0646\u062F." : "\u062E\u0631\u06CC\u062F \u0641\u0639\u0627\u0644\u06CC \u0628\u0631\u0627\u06CC \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.",
+    user: toPublicUser(freshUser)
   });
 });
 billingRouter.post("/refund", (req, res) => {
@@ -2528,7 +3106,40 @@ billingRouter.post("/admin/activate", (req, res) => {
 // server.ts
 async function startServer() {
   const app = express();
+  app.disable("x-powered-by");
   app.set("trust proxy", 1);
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "microphone=(self), camera=(), geolocation=()");
+    next();
+  });
+  const allowedOrigins = /* @__PURE__ */ new Set(["https://localhost", "capacitor://localhost"]);
+  if (config.appUrl) {
+    try {
+      allowedOrigins.add(new URL(config.appUrl).origin);
+    } catch {
+    }
+  }
+  if (config.nodeEnv !== "production") {
+    allowedOrigins.add("http://localhost");
+    allowedOrigins.add("http://localhost:3000");
+  }
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(origin && allowedOrigins.has(origin) ? 204 : 403).end();
+      return;
+    }
+    next();
+  });
   app.use(cookieParser());
   app.use(express.json({ limit: "2mb" }));
   app.use(verifyCsrfOnMutation);
@@ -2552,11 +3163,11 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path5.resolve(process.cwd(), "dist");
+    const distDir = path4.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
     app.get("*", (_req, res) => {
-      const indexHtml = path5.join(distDir, "index.html");
-      if (fs5.existsSync(indexHtml)) {
+      const indexHtml = path4.join(distDir, "index.html");
+      if (fs4.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
         res.status(404).send("Build output not found.");

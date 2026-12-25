@@ -9,7 +9,19 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { ApiError, apiRequest } from '../lib/api';
+import {
+  ACTIVE_STORE_NAME_FA,
+  IS_STORE_CHANNEL,
+  STORE_PROVIDER,
+  type StoreProviderId,
+} from '../lib/channel';
 import { formatPersianDate, formatToman, toPersianDigits } from '../lib/persian';
+import {
+  consumeStorePurchase,
+  getOwnedStorePurchases,
+  isNativeBillingReady,
+  launchStorePurchase,
+} from '../lib/storeBilling';
 
 interface PricingPageProps {
   onNavigate: (path: string) => void;
@@ -22,8 +34,6 @@ interface PendingSandbox {
   messageFa?: string;
 }
 
-const isBazaarChannel = import.meta.env.VITE_CHANNEL === 'bazaar';
-
 export function PricingPage({ onNavigate }: PricingPageProps) {
   const { user, refreshUser } = useAuth();
   const { showToast } = useToast();
@@ -33,9 +43,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [verifying, setVerifying] = useState(false);
   const [restoring, setRestoring] = useState(false);
 
-  // Support ZarinPal callback query params on web channel
+  // Support ZarinPal callback query params on web channel only
   useEffect(() => {
-    if (isBazaarChannel) return;
+    if (IS_STORE_CHANNEL) return;
     const params = new URLSearchParams(window.location.search);
     const authority = params.get('Authority');
     const status = params.get('Status');
@@ -69,10 +79,14 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
     setBusyPlan(planId);
     try {
-      const provider = isBazaarChannel ? 'bazaar_iab' : 'zarinpal';
+      const provider = STORE_PROVIDER ?? 'zarinpal';
       const res = await apiRequest<{
         mode: string;
+        configured?: boolean;
         authority: string;
+        sku?: string;
+        consumable?: boolean;
+        developerPayload?: string;
         amountToman?: number;
         paymentUrl: string;
         messageFa?: string;
@@ -81,11 +95,63 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         body: JSON.stringify({ plan: planId, provider }),
       });
 
-      if (res.mode === 'bazaar_iab_stub') {
-        showToast(
-          res.messageFa || 'پرداخت درون‌برنامه‌ای از طریق کافه‌بازار انجام می‌شود.',
-          'info'
-        );
+      // Android Store In-App Billing flow (Cafe Bazaar / Myket)
+      if (
+        (res.mode === 'bazaar_iab_stub' || res.mode === 'myket_iab_stub') &&
+        STORE_PROVIDER
+      ) {
+        if (!isNativeBillingReady()) {
+          showToast(
+            res.messageFa ||
+              `پرداخت درون‌برنامه‌ای از طریق اپلیکیشن اندروید ${ACTIVE_STORE_NAME_FA} انجام می‌شود.`,
+            'info'
+          );
+          return;
+        }
+
+        if (!res.configured || !res.sku || !res.developerPayload) {
+          showToast(
+            res.messageFa ||
+              `سرویس تایید خرید ${ACTIVE_STORE_NAME_FA} هنوز روی سرور پیکربندی نشده است.`,
+            'error'
+          );
+          return;
+        }
+
+        const purchase = await launchStorePurchase({
+          provider: STORE_PROVIDER,
+          sku: res.sku,
+          developerPayload: res.developerPayload,
+          consumable: Boolean(res.consumable),
+        });
+
+        setVerifying(true);
+        const verifyRes = await apiRequest<{
+          verified: boolean;
+          shouldConsume?: boolean;
+          sku?: string;
+          messageFa: string;
+        }>('/api/billing/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: STORE_PROVIDER,
+            token: purchase.purchaseToken,
+            productId: planId,
+            developerPayload: purchase.developerPayload || res.developerPayload,
+            status: 'OK',
+          }),
+        });
+
+        if (verifyRes.verified && verifyRes.shouldConsume && (verifyRes.sku || res.sku)) {
+          await consumeStorePurchase({
+            provider: STORE_PROVIDER,
+            sku: verifyRes.sku || res.sku,
+            purchaseToken: purchase.purchaseToken,
+          });
+        }
+
+        showToast(verifyRes.messageFa, verifyRes.verified ? 'success' : 'error');
+        await refreshUser();
         return;
       }
 
@@ -101,9 +167,16 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         messageFa: res.messageFa,
       });
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'ایجاد تراکنش انجام نشد.', 'error');
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'ایجاد تراکنش انجام نشد.';
+      showToast(msg, 'error');
     } finally {
       setBusyPlan(null);
+      setVerifying(false);
     }
   };
 
@@ -129,7 +202,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   };
 
   const handleDevActivate = async (plan: PaidPlanId) => {
-    if (!user || isBazaarChannel) return;
+    if (!user || IS_STORE_CHANNEL) return;
     setBusyPlan(`manual-${plan}`);
     try {
       const res = await apiRequest<{ messageFa: string }>('/api/billing/admin/activate', {
@@ -152,10 +225,38 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     }
     setRestoring(true);
     try {
-      const res = await apiRequest<{ messageFa: string; purchases: unknown[] }>(
-        '/api/billing/restore',
-        { method: 'POST' }
-      );
+      const payload: {
+        provider?: StoreProviderId;
+        purchases?: Array<{ token: string; sku: string; developerPayload?: string }>;
+      } = {};
+
+      if (STORE_PROVIDER && isNativeBillingReady()) {
+        const owned = await getOwnedStorePurchases(STORE_PROVIDER);
+        if (owned.length > 0) {
+          payload.provider = STORE_PROVIDER;
+          payload.purchases = owned;
+        }
+      }
+
+      const res = await apiRequest<{
+        messageFa: string;
+        purchases: unknown[];
+        consumeTargets?: Array<{ sku: string; token: string }>;
+      }>('/api/billing/restore', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      if (STORE_PROVIDER && isNativeBillingReady() && res.consumeTargets?.length) {
+        for (const target of res.consumeTargets) {
+          await consumeStorePurchase({
+            provider: STORE_PROVIDER,
+            sku: target.sku,
+            purchaseToken: target.token,
+          });
+        }
+      }
+
       showToast(res.messageFa, res.purchases.length > 0 ? 'success' : 'info');
       await refreshUser();
     } catch (err) {
@@ -165,7 +266,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     }
   };
 
-  const handleBazaarStatus = async () => {
+  const handleStoreStatusCheck = async (provider: StoreProviderId) => {
     if (!user) {
       onNavigate('/login');
       return;
@@ -173,11 +274,11 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     try {
       const res = await apiRequest<{ messageFa: string }>('/api/billing/checkout', {
         method: 'POST',
-        body: JSON.stringify({ plan: 'pro_monthly', provider: 'bazaar_iab' }),
+        body: JSON.stringify({ plan: 'pro_monthly', provider }),
       });
       showToast(res.messageFa, 'info');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'خطا در بررسی کافه‌بازار.', 'error');
+      showToast(err instanceof ApiError ? err.message : 'خطا در بررسی وضعیت فروشگاه.', 'error');
     }
   };
 
@@ -213,7 +314,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       </div>
 
       {/* Interactive sandbox callback simulator (web channel only) */}
-      {!isBazaarChannel && sandbox && (
+      {!IS_STORE_CHANNEL && sandbox && (
         <div className="rounded-2xl border border-teal-700 bg-teal-50/60 p-6">
           <h2 className="text-base font-bold text-slate-900">
             شبیه‌ساز درگاه آزمایشی زرین‌پال (Sandbox)
@@ -286,7 +387,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   <>
                     <button
                       type="button"
-                      disabled={busyPlan === plan.id || isCurrent}
+                      disabled={busyPlan === plan.id || verifying || isCurrent}
                       onClick={() => void startCheckout(plan.id as PaidPlanId)}
                       className={`min-h-[44px] w-full rounded-lg px-4 text-sm font-semibold transition-colors disabled:opacity-60 ${
                         plan.highlighted
@@ -296,13 +397,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                     >
                       {isCurrent
                         ? 'اشتراک فعال است'
-                        : busyPlan === plan.id
+                        : busyPlan === plan.id || verifying
                           ? 'در حال اتصال...'
-                          : isBazaarChannel
-                            ? 'خرید از کافه‌بازار'
+                          : IS_STORE_CHANNEL
+                            ? `خرید از ${ACTIVE_STORE_NAME_FA}`
                             : 'پرداخت با زرین‌پال'}
                     </button>
-                    {!isBazaarChannel && user && !isCurrent && (
+                    {!IS_STORE_CHANNEL && user && !isCurrent && (
                       <button
                         type="button"
                         disabled={busyPlan === `manual-${plan.id}`}
@@ -325,31 +426,44 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         تمام نمره‌ها در Spexa به‌عنوان «نمره تخمینی» برای تمرین محاسبه می‌شوند و جایگزین نمره رسمی آزمون آیلتس نیستند.
       </p>
 
-      {/* Cafe Bazaar APK section (only show web info card on non-bazaar builds) */}
-      {!isBazaarChannel && (
+      {/* Android store adapters info card (shown on web build only) */}
+      {!IS_STORE_CHANNEL && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6">
           <div className="flex items-start gap-3">
             <Smartphone className="mt-0.5 h-5 w-5 shrink-0 text-slate-600" aria-hidden="true" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                پرداخت درون‌برنامه‌ای کافه‌بازار (نسخه اندروید APK)
+                پرداخت درون‌برنامه‌ای کافه‌بازار و مایکت (نسخه اندروید APK)
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                آداپتور تایید سرور کافه‌بازار آماده است. در بیلد اندروید با متغیر{' '}
+                آداپتور تایید سرور هر دو فروشگاه آماده است. در بیلد اندروید با{' '}
                 <code dir="ltr" className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px]">
                   VITE_CHANNEL=bazaar
+                </code>{' '}
+                یا{' '}
+                <code dir="ltr" className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px]">
+                  VITE_CHANNEL=myket
                 </code>{' '}
                 لینک‌های پرداخت خارجی به‌صورت خودکار مخفی می‌شوند.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleBazaarStatus()}
-            className="min-h-[40px] whitespace-nowrap rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            بررسی وضعیت کافه‌بازار
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleStoreStatusCheck('bazaar_iab')}
+              className="min-h-[40px] whitespace-nowrap rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              بررسی کافه‌بازار
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleStoreStatusCheck('myket_iab')}
+              className="min-h-[40px] whitespace-nowrap rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              بررسی مایکت
+            </button>
+          </div>
         </div>
       )}
     </div>

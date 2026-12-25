@@ -24,6 +24,36 @@ async function startServer() {
     next();
   });
 
+  // Strict origin allowlist CORS for Capacitor Android APK WebView (never wildcard *)
+  const allowedOrigins = new Set<string>(['https://localhost', 'capacitor://localhost']);
+  if (config.appUrl) {
+    try {
+      allowedOrigins.add(new URL(config.appUrl).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+  if (config.nodeEnv !== 'production') {
+    allowedOrigins.add('http://localhost');
+    allowedOrigins.add('http://localhost:3000');
+  }
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(origin && allowedOrigins.has(origin) ? 204 : 403).end();
+      return;
+    }
+    next();
+  });
+
   app.use(cookieParser());
   app.use(express.json({ limit: '2mb' }));
   app.use(verifyCsrfOnMutation);

@@ -135,14 +135,29 @@ export const deleteAccountSchema = z.object({
 
 export const checkoutSchema = z.object({
   plan: z.enum(['pro_monthly', 'pro_yearly', 'exam_sprint']),
-  provider: z.enum(['zarinpal', 'bazaar_iab']).default('zarinpal'),
+  provider: z.enum(['zarinpal', 'bazaar_iab', 'myket_iab']).default('zarinpal'),
 });
 
 export const verifyPaymentSchema = z.object({
-  token: z.string().min(1),
-  provider: z.enum(['zarinpal', 'bazaar_iab']).default('zarinpal'),
+  token: z.string().trim().min(1).max(512),
+  provider: z.enum(['zarinpal', 'bazaar_iab', 'myket_iab']).default('zarinpal'),
   status: z.enum(['OK', 'NOK']).default('OK'),
   productId: z.enum(['pro_monthly', 'pro_yearly', 'exam_sprint']).optional(),
+  developerPayload: z.string().trim().max(128).optional(),
+});
+
+export const restorePurchasesSchema = z.object({
+  provider: z.enum(['bazaar_iab', 'myket_iab']).optional(),
+  purchases: z
+    .array(
+      z.object({
+        token: z.string().trim().min(1).max(512),
+        sku: z.string().trim().min(1).max(128),
+        developerPayload: z.string().trim().max(128).optional(),
+      })
+    )
+    .max(20)
+    .optional(),
 });
 
 export type SignupInput = z.infer<typeof signupSchema>;

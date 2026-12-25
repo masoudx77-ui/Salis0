@@ -6,6 +6,12 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
+    "build:web": "VITE_CHANNEL=web vite build",
+    "build:bazaar": "VITE_CHANNEL=bazaar vite build",
+    "build:myket": "VITE_CHANNEL=myket vite build",
+    "cap:add:android": "npx cap add android",
+    "cap:sync:bazaar": "VITE_CHANNEL=bazaar vite build && npx cap sync android",
+    "cap:sync:myket": "VITE_CHANNEL=myket vite build && npx cap sync android",
     "start": "node server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
@@ -13,6 +19,9 @@
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
     "@google/genai": "^2.4.0",
     "@hookform/resolvers": "^7.0.25",
     "@tailwindcss/vite": "^4.3.3",

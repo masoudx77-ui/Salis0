@@ -36,10 +36,19 @@ export const config = {
   groqApiKey: process.env.GROQ_API_KEY?.trim() || '',
   groqWhisperModel: process.env.GROQ_WHISPER_MODEL?.trim() || 'whisper-large-v3-turbo',
 
-  // Payment config
+  // Payment config (all secrets stay strictly server-side)
   zarinpalMerchantId:
     process.env.ZARINPAL_MERCHANT_ID?.trim() || '00000000-0000-0000-0000-000000000000',
   zarinpalSandbox,
+
+  // Cafe Bazaar Developer API v2 (OAuth2 refresh token flow)
   bazaarPackageName: process.env.BAZAAR_PACKAGE_NAME?.trim() || '',
-  bazaarApiKey: process.env.BAZAAR_API_KEY?.trim() || '',
+  bazaarClientId: process.env.BAZAAR_CLIENT_ID?.trim() || '',
+  bazaarClientSecret: process.env.BAZAAR_CLIENT_SECRET?.trim() || '',
+  bazaarRefreshToken: process.env.BAZAAR_REFRESH_TOKEN?.trim() || '',
+  bazaarAccessToken: process.env.BAZAAR_ACCESS_TOKEN?.trim() || '',
+
+  // Myket Developer In-App Billing REST API
+  myketPackageName: process.env.MYKET_PACKAGE_NAME?.trim() || '',
+  myketAccessToken: process.env.MYKET_ACCESS_TOKEN?.trim() || '',
 };

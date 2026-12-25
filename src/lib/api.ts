@@ -1,5 +1,15 @@
 let memoryToken: string | null = null;
 
+// Inside Capacitor Android APKs, set VITE_API_BASE_URL to your deployed HTTPS backend origin.
+// Leave empty on web builds so requests stay same-origin (/api/*).
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (!API_BASE_URL) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export function setMemoryAuthToken(token: string | null): void {
   memoryToken = token;
 }
@@ -27,7 +37,7 @@ export async function apiRequest<T>(
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(resolveApiUrl(path), {
       ...options,
       headers,
       credentials: 'include',

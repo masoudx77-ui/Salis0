@@ -6,7 +6,7 @@ export type ErrorType = 'grammar' | 'vocabulary' | 'fluency' | 'pronunciation';
 export type SttSource = 'gemini_audio' | 'groq_whisper' | 'web_speech_demo';
 export type ReportTier = 'full' | 'basic';
 export type ConfidenceLevel = 'low' | 'medium' | 'high';
-export type PaymentProviderId = 'zarinpal' | 'bazaar_iab' | 'admin_manual';
+export type PaymentProviderId = 'zarinpal' | 'bazaar_iab' | 'myket_iab' | 'admin_manual';
 export type PurchaseStatus = 'pending' | 'verified' | 'cancelled' | 'refunded';
 
 export interface PublicUser {

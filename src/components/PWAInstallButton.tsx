@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Download } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { IS_STORE_CHANNEL } from '../lib/channel';
 
 export function PWAInstallButton() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (import.meta.env.VITE_CHANNEL === 'bazaar' || isInstalled) return null;
+  if (IS_STORE_CHANNEL || isInstalled) return null;
 
   if (isInstallable) {
     return (

@@ -1,0 +1,36 @@
+// Add these snippets to android/app/build.gradle (or build.gradle.kts) after running `npx cap add android`.
+// Keeps Cafe Bazaar and Myket SDKs isolated per flavor so each store APK passes review cleanly.
+
+/*
+android {
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "store"
+    productFlavors {
+        create("bazaar") {
+            dimension = "store"
+            applicationId = "ir.spexa.app"
+            versionNameSuffix = "-bazaar"
+            // Public RSA key from Cafe Bazaar Developer Panel (optional when verifying server-side only)
+            buildConfigField("String", "BAZAAR_RSA_PUBLIC_KEY", "\"${project.findProperty("BAZAAR_RSA_PUBLIC_KEY") ?: ""}\"")
+            buildConfigField("String", "STORE_CHANNEL", "\"bazaar\"")
+        }
+        create("myket") {
+            dimension = "store"
+            applicationId = "ir.spexa.app"
+            versionNameSuffix = "-myket"
+            // Public RSA key from Myket Developer Panel
+            buildConfigField("String", "MYKET_RSA_PUBLIC_KEY", "\"${project.findProperty("MYKET_RSA_PUBLIC_KEY") ?: ""}\"")
+            buildConfigField("String", "STORE_CHANNEL", "\"myket\"")
+        }
+    }
+}
+
+dependencies {
+    // Store-specific billing SDKs (never bundled together)
+    "bazaarImplementation"("com.github.cafebazaar.Poolakey:poolakey:2.3.0")
+    "myketImplementation"("com.github.myketstore:myket-billing-client:1.19.0")
+}
+*/

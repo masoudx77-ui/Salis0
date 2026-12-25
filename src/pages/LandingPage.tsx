@@ -13,8 +13,7 @@ import { PRICING_PLANS } from '../../shared/constants';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { formatBand, toPersianDigits } from '../lib/persian';
 import { browserTTS } from '../lib/tts';
-
-const IS_BAZAAR_CHANNEL = import.meta.env.VITE_CHANNEL === 'bazaar';
+import { IS_STORE_CHANNEL } from '../lib/channel';
 
 interface LandingPageProps {
   onNavigate: (path: string) => void;
@@ -45,7 +44,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'آیا روی گوشی اندروید و بدون نیاز به لپ‌تاپ کار می‌کند؟',
-    a: IS_BAZAAR_CHANNEL
+    a: IS_STORE_CHANNEL
       ? 'بله. رابط کاربری با تمرکز روی موبایل و دکمه نگهداشتنی (Push-to-Talk) طراحی شده و مستقیماً روی گوشی اندروید اجرا می‌شود.'
       : 'بله. رابط کاربری با تمرکز روی موبایل و دکمه نگهداشتنی (Push-to-Talk) طراحی شده و می‌توانید آن را به‌صورت اپلیکیشن وب (PWA) روی صفحه اصلی گوشی نصب کنید.',
   },
